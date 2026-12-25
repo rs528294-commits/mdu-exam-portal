@@ -32,6 +32,39 @@ function esc(v) {
     .replace(/"/g, "&quot;");
 }
 
+function normalizeDateParts(raw) {
+  if (raw === null || raw === undefined || raw === "") return { iso: "", display: "-" };
+  if (typeof raw === "object") {
+    if (typeof raw.toDate === "function") return normalizeDateParts(raw.toDate());
+    if (raw.seconds) return normalizeDateParts(new Date(raw.seconds * 1000));
+  }
+  if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
+    const iso = raw.toISOString().slice(0, 10);
+    const [y, m, d] = iso.split("-");
+    return { iso, display: `${d}-${m}-${y}` };
+  }
+  if (typeof raw === "number" && raw > 20000 && raw < 100000) {
+    const dt = new Date(Math.round((raw - 25569) * 86400 * 1000));
+    return normalizeDateParts(dt);
+  }
+  const s = String(raw).trim();
+  const isoMatch = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) {
+    return { iso: `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`, display: `${isoMatch[3]}-${isoMatch[2]}-${isoMatch[1]}` };
+  }
+  const dmyMatch = s.match(/^(\d{2})[-\/](\d{2})[-\/](\d{4})/);
+  if (dmyMatch) {
+    return { iso: `${dmyMatch[3]}-${dmyMatch[2]}-${dmyMatch[1]}`, display: `${dmyMatch[1]}-${dmyMatch[2]}-${dmyMatch[3]}` };
+  }
+  const parsed = new Date(s);
+  if (!Number.isNaN(parsed.getTime())) {
+    const iso = parsed.toISOString().slice(0, 10);
+    const [y, m, d] = iso.split("-");
+    return { iso, display: `${d}-${m}-${y}` };
+  }
+  return { iso: s.slice(0, 10), display: s || "-" };
+}
+
 const DESIGNATIONS = [
   "Chief Superintendent",
   "Center Superintendent",
@@ -180,7 +213,6 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     });
   }
 
-  // Row-wise inputs renderer (MasterSetup.html style)
   const rowsCountEl = container.querySelector("#mcRowsCount");
   const rowInputsEl = container.querySelector("#mcRowInputs");
 
@@ -202,7 +234,6 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
   rowsCountEl.addEventListener("change", () => renderRowInputs(readRowInputs()));
   renderRowInputs([7, 7, 7, 7]);
 
-  // Subtabs
   container.querySelectorAll(".subtab").forEach((btn) => {
     btn.addEventListener("click", async () => {
       container.querySelectorAll(".subtab").forEach((b) => b.classList.remove("active"));
@@ -224,7 +255,6 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     });
   });
 
-  // Rooms render & order
   const ovRoomEl = container.querySelector("#mcOvRoom");
 
   function fillRoom(roomId) {
@@ -355,7 +385,6 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     } catch (err) { showErr(err); }
   });
 
-  // Staff render & CRUD
   function renderStaff() {
     pushCounts();
     const listEl = container.querySelector("#mcStaffList");
@@ -415,35 +444,41 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     } catch (err) { showErr(err); }
   });
 
-  // Schedule render & CRUD
   function renderSchedule() {
     pushCounts();
     const el = container.querySelector("#mcSchTable");
     if (!schList.length) { el.innerHTML = "<small>No schedule rows.</small>"; return; }
     el.innerHTML = `<table><thead><tr><th>Code</th><th>Date</th><th>Shift</th><th>Class</th><th>Subject</th><th>Actions</th></tr></thead><tbody>${
-      schList.map((s) => `<tr>
-        <td><b>${esc(s["Paper Code"] ?? s.paperCode)}</b></td>
-        <td>${esc(s.Date ?? s.date)}</td>
-        <td>${esc(s.Shift ?? s.shift)}</td>
-        <td>${esc(s.Class ?? s.className)}</td>
-        <td>${esc(s.Subject ?? s.subject)}</td>
-        <td>
-          <button type="button" class="ghost" data-esch="${esc(s.id)}">Edit</button>
-          <button type="button" class="ghost" data-dsch="${esc(s.id)}">Del</button>
-        </td>
-      </tr>`).join("")
+      schList.map((s) => {
+        const rawDate = s["Exam Date"] ?? s.Date ?? s.date ?? s.examDate ?? "";
+        const dt = normalizeDateParts(rawDate);
+        const cls = s.Class ?? s.className ?? s.Course ?? s.course ?? "-";
+        const sub = s.Subject ?? s.subject ?? s["Subject Name"] ?? "-";
+        return `<tr>
+          <td><b>${esc(s["Paper Code"] ?? s.paperCode ?? s.code ?? "")}</b></td>
+          <td>${esc(dt.display)}</td>
+          <td>${esc(s.Shift ?? s.shift ?? "")}</td>
+          <td>${esc(cls)}</td>
+          <td>${esc(sub)}</td>
+          <td>
+            <button type="button" class="ghost" data-esch="${esc(s.id)}">Edit</button>
+            <button type="button" class="ghost" data-dsch="${esc(s.id)}">Del</button>
+          </td>
+        </tr>`;
+      }).join("")
     }</tbody></table>`;
 
     el.querySelectorAll("[data-esch]").forEach((btn) =>
       btn.addEventListener("click", () => {
         const s = schList.find((x) => x.id === btn.dataset.esch);
         if (!s) return;
+        const dt = normalizeDateParts(s["Exam Date"] ?? s.Date ?? s.date ?? s.examDate ?? "");
         container.querySelector("#mcSchId").value = s.id;
-        container.querySelector("#mcSchCode").value = s["Paper Code"] ?? s.paperCode ?? "";
-        container.querySelector("#mcSchDate").value = s.Date ?? s.date ?? activeDate;
+        container.querySelector("#mcSchCode").value = s["Paper Code"] ?? s.paperCode ?? s.code ?? "";
+        container.querySelector("#mcSchDate").value = dt.iso || activeDate;
         container.querySelector("#mcSchShift").value = s.Shift ?? s.shift ?? "Morning";
-        container.querySelector("#mcSchClass").value = s.Class ?? s.className ?? "";
-        container.querySelector("#mcSchSub").value = s.Subject ?? s.subject ?? "";
+        container.querySelector("#mcSchClass").value = s.Class ?? s.className ?? s.Course ?? s.course ?? "";
+        container.querySelector("#mcSchSub").value = s.Subject ?? s.subject ?? s["Subject Name"] ?? "";
       })
     );
     el.querySelectorAll("[data-dsch]").forEach((btn) =>
@@ -474,7 +509,6 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     } catch (err) { showErr(err); }
   });
 
-  // Locks render & CRUD
   function renderLocks() {
     container.querySelector("#mcLockFrameText").textContent = `${activeDate} (${activeShift})`;
     const modWrap = container.querySelector("#mcModLocks");
