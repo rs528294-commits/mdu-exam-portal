@@ -14,23 +14,27 @@ function toList(obj = {}) {
   }));
 }
 
-function normRoomKey(r) {
-  return String(r ?? "").trim().toLowerCase();
+export function normRoomKey(r) {
+  return String(r ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/^room[\s_-]*/i, "")
+    .trim();
 }
 
-function dateKeyVariants(date) {
+export function dateKeyVariants(date) {
   const iso = normalizeDateISO(date);
   if (!iso) return [];
   const [y, m, d] = iso.split("-");
   return [...new Set([iso, `${d}-${m}-${y}`, `${d}/${m}/${y}`])];
 }
 
-function shiftKeyVariants(shift) {
+export function shiftKeyVariants(shift) {
   const norm = normShift(shift);
   return [...new Set([norm, norm.toLowerCase(), norm.toUpperCase()])];
 }
 
-function frameKeyVariants(date, shift) {
+export function frameKeyVariants(date, shift) {
   const out = new Set();
   for (const dk of dateKeyVariants(date)) {
     for (const sk of shiftKeyVariants(shift)) {
@@ -40,18 +44,32 @@ function frameKeyVariants(date, shift) {
   return [...out];
 }
 
-export function buildSeatingRoomSummary(seatingPayload) {
-  const records = Array.isArray(seatingPayload?.records)
-    ? seatingPayload.records
-    : Object.values(seatingPayload?.records || {});
+function extractSeatingRecords(payload) {
+  if (!payload || typeof payload !== "object") return [];
+  if (Array.isArray(payload.records)) return payload.records;
+  if (payload.records && typeof payload.records === "object") {
+    return Object.values(payload.records);
+  }
+  // Fallback if rooms are stored directly under payload
+  const out = [];
+  Object.entries(payload).forEach(([k, v]) => {
+    if (["username", "date", "shift", "updatedAt", "roomCopiesMap"].includes(k)) return;
+    if (Array.isArray(v)) out.push(...v);
+    else if (v && typeof v === "object" && (v.roll || v.RollNo || v.room)) out.push(v);
+  });
+  return out;
+}
 
+export function buildSeatingRoomSummary(seatingPayload) {
+  const records = extractSeatingRecords(seatingPayload);
   const byRoom = {};
+
   records.forEach((rec) => {
     if (!rec || typeof rec !== "object") return;
-    const room = String(rec.room ?? rec.RoomNo ?? rec["Room No"] ?? "").trim();
-    const roll = String(rec.roll ?? rec.RollNumber ?? rec["Roll No"] ?? "").trim();
+    const room = String(rec.room ?? rec.RoomNo ?? rec["Room No"] ?? rec.roomName ?? "").trim();
+    const roll = String(rec.roll ?? rec.RollNumber ?? rec["Roll No"] ?? rec.Roll ?? "").trim();
     const code = normalizeQpid(rec.code ?? rec.PaperCode ?? rec["Paper Code"] ?? "");
-    if (!room || !roll) return;
+    if (!room) return;
 
     const key = normRoomKey(room);
     if (!byRoom[key]) {
@@ -63,13 +81,15 @@ export function buildSeatingRoomSummary(seatingPayload) {
         count: 0
       };
     }
-    byRoom[key].rolls.push(roll);
+    if (roll) byRoom[key].rolls.push(roll);
     byRoom[key].count += 1;
     if (code) byRoom[key].codes.add(code);
     if (rec.course) byRoom[key].courses.add(String(rec.course).trim());
   });
 
-  const out = {};
+  const byRoomMap = {};
+  let totalCandidates = 0;
+
   Object.values(byRoom).forEach((entry) => {
     const sortedRolls = [...entry.rolls].sort((a, b) =>
       a.localeCompare(b, undefined, { numeric: true })
@@ -81,7 +101,9 @@ export function buildSeatingRoomSummary(seatingPayload) {
         ? firstRoll
         : `${firstRoll} - ${lastRoll}`
       : "";
-    out[normRoomKey(entry.room)] = {
+
+    totalCandidates += entry.count;
+    byRoomMap[normRoomKey(entry.room)] = {
       room: entry.room,
       seats: entry.count,
       rollRange,
@@ -89,7 +111,44 @@ export function buildSeatingRoomSummary(seatingPayload) {
       courses: [...entry.courses]
     };
   });
-  return out;
+
+  return { byRoom: byRoomMap, totalCandidates };
+}
+
+export function subscribeSeatingSummaryForFrame(date, shift, callback) {
+  const iso = normalizeDateISO(date);
+  const shiftNorm = normShift(shift);
+  const variants = frameKeyVariants(iso, shiftNorm);
+  let rootPlans = null;
+
+  const emit = () => {
+    let bestPayload = null;
+    if (rootPlans && typeof rootPlans === "object") {
+      for (const vk of variants) {
+        if (rootPlans[vk]) {
+          bestPayload = rootPlans[vk];
+          break;
+        }
+      }
+      if (!bestPayload) {
+        const target = frameKey(iso, shiftNorm).toLowerCase();
+        for (const [k, v] of Object.entries(rootPlans)) {
+          if (String(k).toLowerCase() === target) {
+            bestPayload = v;
+            break;
+          }
+        }
+      }
+    }
+    callback(buildSeatingRoomSummary(bestPayload));
+  };
+
+  const unsub = subscribeCenterSection("seatingPlans", (raw) => {
+    rootPlans = raw || null;
+    emit();
+  });
+
+  return () => unsub?.();
 }
 
 function normalizeDutyRecord(id, raw, fallbackDate, fallbackShift) {
@@ -140,7 +199,7 @@ function collectFromNode(node, map, iso, shiftNorm, allowUnmatchedFrame = false)
       : node;
 
   Object.entries(entries).forEach(([k, row]) => {
-    if (k === "username" || k === "date" || k === "shift" || k === "updatedAt" || k === "records") return;
+    if (["username", "date", "shift", "updatedAt", "records"].includes(k)) return;
     if (!row || typeof row !== "object") return;
 
     const rawDate = row.date ?? row["Exam Date"] ?? row.Date;
@@ -163,9 +222,8 @@ function collectFromNode(node, map, iso, shiftNorm, allowUnmatchedFrame = false)
 export function subscribeDutyShift(date, shift, callback) {
   const iso = normalizeDateISO(date);
   const shiftNorm = normShift(shift);
-  const variants = frameKeyVariants(iso, shiftNorm);
+  const variants = new Set(frameKeyVariants(iso, shiftNorm).map((x) => x.toLowerCase()));
 
-  const frameNodes = {};
   let legacyDutyStore = null;
   let legacyRosterStore = null;
   let allDutyRootData = null;
@@ -177,14 +235,12 @@ export function subscribeDutyShift(date, shift, callback) {
     collectFromNode(legacyRosterStore, map, iso, shiftNorm, false);
 
     if (allDutyRootData && typeof allDutyRootData === "object") {
-      variants.forEach((vk) => {
-        if (allDutyRootData[vk]) collectFromNode(allDutyRootData[vk], map, iso, shiftNorm, true);
+      Object.entries(allDutyRootData).forEach(([k, node]) => {
+        if (variants.has(String(k).toLowerCase())) {
+          collectFromNode(node, map, iso, shiftNorm, true);
+        }
       });
     }
-
-    variants.forEach((vk) => {
-      if (frameNodes[vk]) collectFromNode(frameNodes[vk], map, iso, shiftNorm, true);
-    });
 
     const list = [...map.values()].sort((a, b) =>
       String(a.room || "").localeCompare(String(b.room || ""), undefined, { numeric: true }) ||
@@ -193,13 +249,6 @@ export function subscribeDutyShift(date, shift, callback) {
     );
     callback({ records: list, hasSaved: list.length > 0 });
   };
-
-  const unsubs = variants.map((vk) =>
-    subscribeCenterSection(`dutyAssignments/${vk}`, (raw) => {
-      frameNodes[vk] = raw || null;
-      emit();
-    })
-  );
 
   const unsubLegacy1 = subscribeCenterSection("Staff_Duty_Store", (raw) => {
     legacyDutyStore = raw || null;
@@ -217,11 +266,33 @@ export function subscribeDutyShift(date, shift, callback) {
   });
 
   return () => {
-    unsubs.forEach((fn) => fn?.());
     unsubLegacy1?.();
     unsubLegacy2?.();
     unsubRoot?.();
   };
+}
+
+export function subscribeDutyLockState(date, shift, callback) {
+  const iso = normalizeDateISO(date);
+  const shiftNorm = normShift(shift);
+  const variants = new Set(frameKeyVariants(iso, shiftNorm).map((x) => x.toLowerCase()));
+
+  const checkFlag = (entry) => {
+    if (entry === true || entry === 1) return true;
+    if (!entry || typeof entry !== "object") return false;
+    const v = entry.locked ?? entry.isLocked ?? entry.IsLocked;
+    return v === true || v === 1 || String(v).toLowerCase() === "true" || String(v).toLowerCase() === "yes";
+  };
+
+  return subscribeCenterSection("locks", (raw) => {
+    if (!raw || typeof raw !== "object") return callback(false);
+    let locked = false;
+    Object.entries(raw).forEach(([k, val]) => {
+      if (!variants.has(String(k).toLowerCase())) return;
+      if (checkFlag(val) || checkFlag(val?.duty)) locked = true;
+    });
+    callback(locked);
+  });
 }
 
 export async function saveDutyAssignment(date, shift, record, username = "") {
