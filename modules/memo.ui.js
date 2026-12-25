@@ -30,6 +30,13 @@ function normRoll(r) {
   return String(r ?? "").trim().replace(/^0+/, "");
 }
 
+function isLockedFlag(entry) {
+  if (entry === true || entry === 1) return true;
+  if (!entry || typeof entry !== "object") return false;
+  const v = entry.locked ?? entry.isLocked ?? entry.IsLocked;
+  return v === true || v === 1 || String(v).toLowerCase() === "true" || String(v).toLowerCase() === "yes";
+}
+
 function numberToWords(num) {
   const n = parseInt(num, 10);
   if (Number.isNaN(n)) return "";
@@ -66,15 +73,28 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
   const metaKey = (k) => `mdu_memo_${k}_${String(username || "default").toLowerCase()}`;
 
   container.innerHTML = `
+    <style>
+      .memo-cards-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; margin-bottom: 10px; }
+      .memo-code-card { margin: 0 !important; display: flex; flex-direction: column; gap: 6px; }
+      .memo-code-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+      .memo-code-stats { font-size: 12px; color: #334155; white-space: nowrap; }
+      .memo-code-actions { display: flex; gap: 6px; align-items: center; flex-wrap: nowrap; }
+      .memo-code-actions button { white-space: nowrap; flex: 1; }
+      .memo-table { width: 100%; border-collapse: collapse; table-layout: fixed; margin: 0; }
+      .memo-table th, .memo-table td { padding: 7px 8px; vertical-align: middle; overflow: hidden; text-overflow: ellipsis; }
+      .memo-table th.chk-col, .memo-table td.chk-col { text-align: center; width: 92px; }
+      .memo-table input[type="checkbox"] { width: 16px; height: 16px; margin: 0; cursor: pointer; }
+    </style>
+
     <div class="subbox">
       <div class="row" style="justify-content:space-between;">
         <div class="row">
-          <h3 style="margin:0;">📝 Live Memo &amp; Absentee Board</h3>
+          <h3 style="margin:0;">Live Memo &amp; Absentee Board</h3>
           <span id="memoBadge" class="badge badge-base">No Data</span>
         </div>
         <div class="row">
-          <button type="button" id="memoSaveAllBtn">💾 Save All Memos</button>
-          <button type="button" id="memoGlobalLockBtn" class="warn">🔓 Global Memo Lock</button>
+          <button type="button" id="memoSaveAllBtn">Save All Memos</button>
+          <button type="button" id="memoGlobalLockBtn" class="warn">Global Memo Lock</button>
         </div>
       </div>
     </div>
@@ -84,7 +104,7 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
 
     <div id="memoSavedBanner" class="subbox row hidden" style="justify-content:space-between;">
       <span id="memoSavedText" class="small fw-bold"></span>
-      <button type="button" id="memoResetBtn" class="ghost">🔄 Reset All to Present (Clear)</button>
+      <button type="button" id="memoResetBtn" class="ghost">Reset All to Present (Clear)</button>
     </div>
 
     <div class="subbox row">
@@ -102,20 +122,20 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
       </label>
     </div>
 
-    <div id="memoCodeCards" class="row" style="margin-bottom:10px;"></div>
+    <div id="memoCodeCards" class="memo-cards-grid"></div>
     <div id="memoCountsStrip" class="subbox row" style="justify-content:space-between;"></div>
 
     <div style="max-height:380px;overflow:auto;border:1px solid #e2e8f0;border-radius:8px;">
-      <table style="margin:0;">
+      <table class="memo-table">
         <thead>
           <tr>
-            <th>Roll Number</th>
-            <th>QPID</th>
+            <th style="width:120px;">Roll Number</th>
+            <th style="width:95px;">QPID</th>
             <th>Student Name</th>
-            <th>Attendance (✓=P)</th>
-            <th>Stray</th>
-            <th>UMC</th>
-            <th>Extra Sheet</th>
+            <th class="chk-col">Present</th>
+            <th class="chk-col">Stray</th>
+            <th class="chk-col">UMC</th>
+            <th class="chk-col">Extra Sheet</th>
           </tr>
         </thead>
         <tbody id="memoTableBody"></tbody>
@@ -123,9 +143,9 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
     </div>
 
     <div class="subbox row" style="justify-content:center;margin-top:12px;">
-      <button type="button" id="memoPrintBtn">🖨️ Print Official Memos (+ Proforma)</button>
-      <button type="button" id="memoProformaPrintBtn" class="secondary">📄 Print Proforma Only</button>
-      <button type="button" id="memoProformaExcelBtn" class="ghost">📊 Download Proforma (.xlsx)</button>
+      <button type="button" id="memoPrintBtn">Print Official Memos (+ Proforma)</button>
+      <button type="button" id="memoProformaPrintBtn" class="secondary">Print Proforma Only</button>
+      <button type="button" id="memoProformaExcelBtn" class="ghost">Download Proforma (.xlsx)</button>
     </div>
 
     <div id="memoPreviewArea" style="margin-top:14px;"></div>
@@ -135,8 +155,8 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
   const setOk = (m) => { container.querySelector("#memoOk").textContent = m || ""; if (m) container.querySelector("#memoErr").textContent = ""; };
 
   const mKey = (roll, code) => `${String(roll).trim()}_${normalizeQpid(code)}`;
-  const isGlobalLocked = () => Boolean(frameLocks?.memo?.locked);
-  const isCodeLocked = (code) => isGlobalLocked() || Boolean(codeLocks?.[normalizeQpid(code)]?.locked);
+  const isGlobalLocked = () => isLockedFlag(frameLocks?.memo);
+  const isCodeLocked = (code) => isGlobalLocked() || isLockedFlag(codeLocks?.[normalizeQpid(code)]);
 
   const placeEl = container.querySelector("#memoPlace");
   const offNameEl = container.querySelector("#memoOfficerName");
@@ -183,9 +203,9 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
     const gBtn = container.querySelector("#memoGlobalLockBtn");
     const locked = isGlobalLocked();
     gBtn.className = locked ? "secondary" : "warn";
-    gBtn.textContent = locked ? "🔒 Global Memo Locked" : "🔓 Global Memo Lock";
+    gBtn.textContent = locked ? "Global Memo Locked" : "Global Memo Lock";
     container.querySelector("#memoSaveAllBtn").disabled = locked;
-    container.querySelector("#memoResetBtn").disabled = locked || Object.values(codeLocks || {}).some((x) => x?.locked);
+    container.querySelector("#memoResetBtn").disabled = locked || Object.values(codeLocks || {}).some((x) => isLockedFlag(x));
   }
 
   function renderCodeCards() {
@@ -201,12 +221,15 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
       const locked = isCodeLocked(code);
       const isSaved = savedCodes.has(code);
       return `
-        <div class="subbox" style="margin:0;min-width:210px;">
-          <div><b>QPID ${esc(code)}</b> ${isSaved ? '<span class="badge badge-base">Saved</span>' : ""} ${locked ? '<span class="badge badge-ov">Locked</span>' : ""}</div>
-          <div class="small">Tot: ${list.length} | P: ${present} | A: ${absent}</div>
-          <div class="row" style="margin-top:6px;">
-            <button type="button" class="ghost" data-save-code="${esc(code)}" ${locked ? "disabled" : ""}>💾 Save</button>
-            <button type="button" class="ghost" data-lock-code="${esc(code)}">${locked ? "🔒 Unlock" : "🔓 Lock"}</button>
+        <div class="subbox memo-code-card">
+          <div class="memo-code-head">
+            <b>QPID ${esc(code)}</b>
+            <span>${isSaved ? '<span class="badge badge-base">Saved</span>' : ""} ${locked ? '<span class="badge badge-ov">Locked</span>' : ""}</span>
+          </div>
+          <div class="memo-code-stats">Tot: ${list.length} | P: ${present} | A: ${absent}</div>
+          <div class="memo-code-actions">
+            <button type="button" class="ghost" data-save-code="${esc(code)}" ${locked ? "disabled" : ""}>Save</button>
+            <button type="button" class="ghost" data-lock-code="${esc(code)}">${locked ? "Unlock" : "Lock"}</button>
           </div>
         </div>
       `;
@@ -218,7 +241,7 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
         try {
           const r = await saveMemoCodeState(activeDate, activeShift, code, buildCodePayload(code), username);
           savedCodes.add(code);
-          container.querySelector("#memoBadge").textContent = `✅ Saved ${code} (P:${r.presentCount} A:${r.absentCount})`;
+          container.querySelector("#memoBadge").textContent = `Saved ${code} (P:${r.presentCount} A:${r.absentCount})`;
           setOk(`Saved QPID ${code}.`);
           renderCodeCards();
         } catch (e) { setErr(e.message); }
@@ -229,7 +252,7 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
       btn.addEventListener("click", async () => {
         const code = btn.dataset.lockCode;
         if (isGlobalLocked()) return setErr("Global Memo Lock active hai.");
-        const next = !Boolean(codeLocks?.[code]?.locked);
+        const next = !isLockedFlag(codeLocks?.[code]);
         try {
           if (next) await saveMemoCodeState(activeDate, activeShift, code, buildCodePayload(code), username);
           await saveFrameCodeLock(activeDate, activeShift, code, next, username);
@@ -294,10 +317,10 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
           <td><b style="${isP ? "color:#15803d;" : "color:#b91c1c;text-decoration:line-through;"}">${esc(s.roll)}</b></td>
           <td><b>${esc(code)}</b></td>
           <td>${esc(s.name)}</td>
-          <td><input type="checkbox" data-act="p" data-k="${esc(k)}" data-c="${esc(code)}" ${isP ? "checked" : ""} ${locked ? "disabled" : ""} /></td>
-          <td><input type="checkbox" data-act="s" data-k="${esc(k)}" data-c="${esc(code)}" ${isStray ? "checked" : ""} ${locked ? "disabled" : ""} /></td>
-          <td><input type="checkbox" data-act="u" data-k="${esc(k)}" data-c="${esc(code)}" ${isUmc ? "checked" : ""} ${locked ? "disabled" : ""} /></td>
-          <td><input type="checkbox" data-act="e" data-k="${esc(k)}" data-c="${esc(code)}" ${isExtra ? "checked" : ""} ${(locked || !isP || !isUmc) ? "disabled" : ""} /></td>
+          <td class="chk-col"><input type="checkbox" data-act="p" data-k="${esc(k)}" data-c="${esc(code)}" ${isP ? "checked" : ""} ${locked ? "disabled" : ""} /></td>
+          <td class="chk-col"><input type="checkbox" data-act="s" data-k="${esc(k)}" data-c="${esc(code)}" ${isStray ? "checked" : ""} ${locked ? "disabled" : ""} /></td>
+          <td class="chk-col"><input type="checkbox" data-act="u" data-k="${esc(k)}" data-c="${esc(code)}" ${isUmc ? "checked" : ""} ${locked ? "disabled" : ""} /></td>
+          <td class="chk-col"><input type="checkbox" data-act="e" data-k="${esc(k)}" data-c="${esc(code)}" ${isExtra ? "checked" : ""} ${(locked || !isP || !isUmc) ? "disabled" : ""} /></td>
         </tr>
       `;
     }).join("");
@@ -493,7 +516,7 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
     });
     const r = await saveAllMemoCodesForShift(activeDate, activeShift, map, username);
     Object.keys(map).forEach((c) => savedCodes.add(c));
-    container.querySelector("#memoBadge").textContent = `✅ Saved (P:${r.presentCount} A:${r.absentCount} E:${r.extraCount})`;
+    container.querySelector("#memoBadge").textContent = `Saved (P:${r.presentCount} A:${r.absentCount} E:${r.extraCount})`;
     setOk("All memos saved to Firebase RTDB.");
     renderCodeCards();
   });
@@ -574,8 +597,8 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
 
       if (savedCodes.size > 0) {
         container.querySelector("#memoSavedBanner").classList.remove("hidden");
-        container.querySelector("#memoSavedText").textContent = `📂 Saved Memo loaded (${savedCodes.size} QPID).`;
-        container.querySelector("#memoBadge").textContent = "✅ Saved in RTDB";
+        container.querySelector("#memoSavedText").textContent = `Saved Memo loaded (${savedCodes.size} QPID).`;
+        container.querySelector("#memoBadge").textContent = "Saved in RTDB";
       } else {
         container.querySelector("#memoBadge").textContent = "Ready";
       }
