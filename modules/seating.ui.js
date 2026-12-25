@@ -252,28 +252,35 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     const college = (window.mduPortal?.getProfile()?.collegeName || username).toUpperCase();
     const centre = window.mduPortal?.getProfile()?.centreCode || "";
     const total = Object.values(summary).reduce((a, p) => a + (Number(p.count) || 0), 0);
+
     const sumHtml = Object.values(summary)
-      .map((p) => `<span style="margin-right:10px;"><b>${escHtml(p.course || "-")}</b> (Sem ${escHtml(p.sem || "-")}) • <b>${escHtml(p.code)} (${p.count})</b> - ${escHtml(p.subject || "-")}</span>`)
+      .sort((a, b) => String(a.code || "").localeCompare(String(b.code || "")))
+      .map(
+        (p) =>
+          `<div style="margin:2px 0;"><b>${escHtml(p.course || "-")}</b> (Sem ${escHtml(p.sem || "-")}) &bull; <b>${escHtml(p.code)} (${p.count})</b>${p.subject ? ` - ${escHtml(p.subject)}` : ""}</div>`
+      )
       .join("");
 
     const bodyRows = Array.from({ length: maxBenches }, (_, bIdx) => `
       <tr>${effCaps.map((cap, rIdx) => {
         const st = seatMatrix[rIdx]?.[bIdx];
         const cell = st ? `<b>${escHtml(st.roll)}</b> <span>(${escHtml(st.code)})</span>` : "-";
-        return `<td style="border-right:${rIdx < numRows - 1 ? "1px solid #999" : "none"};color:${st ? "#000" : "#999"};">${cell}</td>`;
+        return `<td style="border-right:${rIdx < numRows - 1 ? "1px solid #999" : "none"};color:${st ? "#000" : "#999"};padding:2px 3px;">${cell}</td>`;
       }).join("")}</tr>
     `).join("");
 
     return `
-      <div class="seating-sheet" style="border:1.8px solid #000;padding:8px 10px;margin-bottom:14px;background:#fff;page-break-inside:avoid;">
-        <div style="display:flex;justify-content:space-between;gap:8px;border-bottom:1.5px solid #000;padding-bottom:4px;margin-bottom:4px;">
-          <b>${escHtml(rName)} | Strength: ${total}</b>
+      <div class="seating-sheet" style="border:1.8px solid #000;padding:8px 12px;margin:0 auto 12px auto;background:#fff;page-break-inside:avoid;box-sizing:border-box;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;border-bottom:1.5px solid #000;padding-bottom:4px;margin-bottom:5px;font-size:12px;">
+          <b>${escHtml(rName)} | Total Strength: ${total}</b>
           <b>${escHtml(college)} (${escHtml(centre)})</b>
           <b>${escHtml(fmtDate(activeDate))} (${escHtml(activeShift)})</b>
         </div>
-        <div class="small" style="border-bottom:1px solid #666;padding-bottom:4px;margin-bottom:6px;">${sumHtml}</div>
-        <table style="margin:0;table-layout:fixed;text-align:center;">
-          <thead><tr>${effCaps.map((_, i) => `<th>Row ${i + 1} (Roll - Code)</th>`).join("")}</tr></thead>
+        <div style="font-size:11px;line-height:1.35;border-bottom:1px solid #666;padding-bottom:4px;margin-bottom:6px;color:#000;">
+          ${sumHtml}
+        </div>
+        <table style="margin:0;width:100%;border-collapse:collapse;table-layout:fixed;text-align:center;font-size:11px;">
+          <thead><tr>${effCaps.map((_, i) => `<th style="border:1px solid #000;padding:3px;background:#f0f0f0;">Row ${i + 1} (Roll - Code)</th>`).join("")}</tr></thead>
           <tbody>${bodyRows}</tbody>
         </table>
       </div>
@@ -286,13 +293,30 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     const defaultCopies = Number(container.querySelector("#sbCopies").value) || 2;
     roomHtmlMap = {};
 
+    const stLookup = {};
+    dayStudents.forEach((s) => {
+      stLookup[seatPairKey(s.roll, s.code)] = s;
+    });
+
     Object.entries(byRoom).forEach(([rName, list]) => {
       const summary = {};
       const matrix = {};
       list.forEach((st) => {
-        const k = `${st.course}_${st.sem}_${st.code}`;
-        (summary[k] ||= { course: st.course, sem: st.sem, subject: st.subject, code: st.code, count: 0 }).count += 1;
-        (matrix[(Number(st.row) || 1) - 1] ||= {})[(Number(st.bench) || 1) - 1] = { roll: st.roll, code: st.code };
+        const fallback = stLookup[seatPairKey(st.roll, st.code)] || {};
+        const course = st.course || fallback.course || "-";
+        const sem = st.sem || fallback.sem || "-";
+        const subject = st.subject || fallback.subject || "";
+        const code = normCode(st.code);
+
+        const k = `${course}_${sem}_${code}`;
+        if (!summary[k]) {
+          summary[k] = { course, sem, subject, code, count: 0 };
+        }
+        summary[k].count += 1;
+        (matrix[(Number(st.row) || 1) - 1] ||= {})[(Number(st.bench) || 1) - 1] = {
+          roll: st.roll,
+          code
+        };
       });
       const cfg = configuredRooms.find((r) => r.name === rName);
       roomHtmlMap[rName] = buildRoomSheet(rName, matrix, summary, cfg?.rows || [7, 7, 7, 7]);
@@ -478,12 +502,13 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     });
     const w = window.open("", "_blank");
     w.document.write(`<!DOCTYPE html><html><head><title>Seating Plan</title><style>
-      @page { size: A4 ${orient}; margin: 6mm; }
-      body { font-family: Arial, sans-serif; color: #000; margin: 0; }
+      @page { size: A4 ${orient}; margin: 10mm 12mm; }
+      * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+      body { font-family: Arial, sans-serif; color: #000; margin: 0; padding: 4mm 6mm; background: #fff; }
       table { width: 100%; border-collapse: collapse; font-size: 11px; }
       th, td { border: 1px solid #000; padding: 3px; }
-      .cut { text-align: center; font-size: 11px; color: #555; margin: 6px 0; }
-    </style></head><body>${slips.join('<div class="cut">✂ - - - - - - - - - - - - - - - - - - - -</div>')}<script>setTimeout(()=>window.print(),250)<\/script></body></html>`);
+      .cut { text-align: center; font-size: 11px; color: #555; margin: 8px 0; letter-spacing: 2px; }
+    </style></head><body>${slips.join('<div class="cut">✂ - - - - - - - - - - - - - - - - - - - - - - - -</div>')}<script>setTimeout(()=>window.print(),250)<\/script></body></html>`);
     w.document.close();
   });
 
