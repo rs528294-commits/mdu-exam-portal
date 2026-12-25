@@ -34,6 +34,19 @@ function normNameKey(n) {
     .trim();
 }
 
+function normalizeEc23Designation(role = "") {
+  const raw = String(role || "").trim();
+  const low = raw.toLowerCase();
+  if (!raw) return "Assistant";
+  if (low === "clerk" || low === "centre clerk" || low === "center clerk") return "Centre Clerk";
+  return raw;
+}
+
+function isAssistantRole(role = "") {
+  const r = String(role || "").trim().toLowerCase();
+  return r === "assistant" || r === "asstt." || r === "asstt" || r === "invigilator";
+}
+
 function isExcludedFromEc23(role = "") {
   const r = String(role || "").trim().toLowerCase();
   return (
@@ -47,7 +60,7 @@ function isExcludedFromEc23(role = "") {
 const EFFECTIVE_ROLES = [
   "Assistant",
   "Deputy Superintendent",
-  "Clerk",
+  "Centre Clerk",
   "Daftari",
   "Waterman",
   "Sweeper",
@@ -100,7 +113,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       .duty-preview-box .ec23-sub { text-align: center; font-size: 13px; margin: 4px 0 10px; color: #000; }
       .duty-preview-box .ec23-note { text-align: center; font-size: 11px; margin: 6px 0 10px; color: #000; }
       .duty-preview-box table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12.5px; margin-top: 0; }
-      .duty-preview-box th, .duty-preview-box td { border: 1.2px solid #000; padding: 6px 8px; color: #000; background: #fff; }
+      .duty-preview-box th, .duty-preview-box td { border: 1.2px solid #000; padding: 6px 8px; color: #000; background: #fff; vertical-align: middle; }
       .duty-preview-box .ec23-meta-table td.lbl { font-weight: 700; background: #fafafa; }
       .duty-preview-box .ec23-grid-table th { background: #f3f4f6; font-weight: 700; }
       .duty-preview-box .ec23-footer { display: flex; justify-content: space-between; margin-top: 40px; font-size: 13px; font-weight: 700; color: #000; }
@@ -185,7 +198,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     <div class="subbox" style="margin-top:12px;">
       <div class="row" style="justify-content:space-between;margin-bottom:6px;">
         <strong>Official Duty Print Preview (Ec-2(3))</strong>
-        <span class="small" style="color:#64748b;">Deputy Supdt. #1 • Chief Supdt. &amp; Chief Clerk excluded from print</span>
+        <span class="small" style="color:#64748b;">Deputy Supdt. #1 • Same-room Assistants merged • Chief Supdt. &amp; Chief Clerk excluded</span>
       </div>
       <div id="dutyPreviewArea" class="duty-preview-box"></div>
     </div>
@@ -265,7 +278,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
         map.set(key, {
           id: r.id,
           name,
-          designation: r.role || "Assistant",
+          designation: normalizeEc23Designation(r.role || "Assistant"),
           beneficiaryId: r.beneficiaryId || "",
           isMaster: false
         });
@@ -318,7 +331,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     const opts = (picked) =>
       `<option value="">-- Select --</option>` +
       list.map((s) => {
-        const lbl = s.designation ? `${s.name} (${s.designation})` : s.name;
+        const lbl = s.designation ? `${s.name} (${normalizeEc23Designation(s.designation)})` : s.name;
         const sel = normNameKey(s.name) === normNameKey(picked) ? "selected" : "";
         return `<option value="${esc(s.name)}" ${sel}>${esc(lbl)}</option>`;
       }).join("");
@@ -351,7 +364,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
         nextDrafts[key] = {
           id: r.id,
           onShift: true,
-          role: r.role || "Assistant",
+          role: normalizeEc23Designation(r.role || "Assistant"),
           room: meta?.room || r.room || "",
           beneficiaryId: r.beneficiaryId || masterMatch?.beneficiaryId || "",
           rollRange: meta?.rollRange || r.rollRange || "",
@@ -368,7 +381,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
   function getEffectiveRoleForDraft(staffName, draft) {
     const isDeputyPicked = deputySupdt && normNameKey(deputySupdt) === normNameKey(staffName);
     if (isDeputyPicked) return isDeputyAssistantMode() ? "Assistant" : "Deputy Superintendent";
-    return draft?.role || "Assistant";
+    return normalizeEc23Designation(draft?.role || "Assistant");
   }
 
   function buildOfficialChartRows() {
@@ -376,17 +389,24 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     const displayStaff = mergeDisplayStaffList();
     const rows = [];
 
+    // 1. Deputy Superintendent always first
     if (deputySupdt) {
       const dKey = normNameKey(deputySupdt) || deputySupdt.toLowerCase();
       const dDraft = rowDrafts[dKey] || {};
       const meta = findSeatingRoomMeta(dDraft.room);
+      const desig = deputyAsAssistant ? "Assistant" : "Deputy Superintendent";
       rows.push({
         name: deputySupdt,
-        designation: deputyAsAssistant ? "Assistant" : "Deputy Superintendent",
+        designation: desig,
         room: dDraft.room || "On Duty",
-        seats: meta?.seats ?? (dDraft.seats || "")
+        isAssistant: deputyAsAssistant,
+        seats: deputyAsAssistant ? (meta?.seats ?? (dDraft.seats || "")) : ""
       });
     }
+
+    // 2. Remaining on-shift staff (teaching assistants grouped together by room so rowspan merges cleanly)
+    const assistantRows = [];
+    const otherRows = [];
 
     displayStaff.forEach((s) => {
       const key = normNameKey(s.name) || s.name.toLowerCase();
@@ -397,15 +417,25 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       if (isExcludedFromEc23(effRole) || isExcludedFromEc23(s.designation)) return;
 
       const meta = findSeatingRoomMeta(d.room);
-      rows.push({
+      const asst = isAssistantRole(effRole);
+      const item = {
         name: s.name,
-        designation: effRole,
+        designation: normalizeEc23Designation(effRole),
         room: d.room || "On Duty",
-        seats: meta?.seats ?? (d.seats || "")
-      });
+        isAssistant: asst,
+        seats: asst ? (meta?.seats ?? (d.seats || "")) : ""
+      };
+
+      if (asst) assistantRows.push(item);
+      else otherRows.push(item);
     });
 
-    return rows;
+    assistantRows.sort((a, b) =>
+      String(a.room || "").localeCompare(String(b.room || ""), undefined, { numeric: true }) ||
+      String(a.name || "").localeCompare(String(b.name || ""))
+    );
+
+    return [...rows, ...assistantRows, ...otherRows];
   }
 
   function buildOfficialChartHtml() {
@@ -416,12 +446,33 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     const dispDateShift = `${fmtDate(activeDate)} (${activeShift})`;
     const rows = buildOfficialChartRows();
 
+    // Compute rowspan for consecutive Assistant rows sharing the same assigned room (excluding generic "On Duty")
+    const roomSpan = rows.map(() => 1);
+    const roomSkip = rows.map(() => false);
+    for (let i = 0; i < rows.length; i++) {
+      if (roomSkip[i]) continue;
+      const r = rows[i];
+      const rKey = normRoomKey(r.room);
+      if (!r.isAssistant || !rKey || rKey === "on duty") continue;
+      let span = 1;
+      for (let j = i + 1; j < rows.length; j++) {
+        const next = rows[j];
+        if (next.isAssistant && normRoomKey(next.room) === rKey) {
+          span++;
+          roomSkip[j] = true;
+        } else {
+          break;
+        }
+      }
+      roomSpan[i] = span;
+    }
+
     const minRows = Math.max(rows.length, 8);
     const bodyHtml = Array.from({ length: minRows }, (_, i) => {
       const r = rows[i];
       if (!r) {
         return `
-          <tr style="height:30px;">
+          <tr style="height:28px;">
             <td style="text-align:center;">${i + 1}</td>
             <td></td>
             <td></td>
@@ -431,13 +482,17 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
           </tr>
         `;
       }
+      const roomAndCandCells = roomSkip[i]
+        ? ""
+        : `<td style="text-align:center;" ${roomSpan[i] > 1 ? `rowspan="${roomSpan[i]}"` : ""}>${esc(r.room || "On Duty")}</td>
+           <td style="text-align:center;" ${roomSpan[i] > 1 ? `rowspan="${roomSpan[i]}"` : ""}>${r.isAssistant && r.seats !== "" ? esc(r.seats) : ""}</td>`;
+
       return `
-        <tr style="height:30px;">
+        <tr style="height:28px;">
           <td style="text-align:center;">${i + 1}</td>
           <td>${esc(r.name)}</td>
-          <td>${esc(r.designation)}</td>
-          <td style="text-align:center;">${esc(r.room || "On Duty")}</td>
-          <td style="text-align:center;">${r.seats !== "" ? esc(r.seats) : ""}</td>
+          <td>${esc(normalizeEc23Designation(r.designation))}</td>
+          ${roomAndCandCells}
           <td></td>
         </tr>
       `;
@@ -446,8 +501,8 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     return `
       <div class="ec23-sheet">
         <div class="ec23-press-row">
-          <span>Form No. Ec-2(3)</span>
-          <span>L-916-80,000-M.D.U. Press _CTP</span>
+          <span><b>Form No. Ec-2(3)</b></span>
+          <span>L-916-80,000-M.D.U. Press_CTF</span>
         </div>
 
         <div class="ec23-univ">MAHARSHI DAYANAND UNIVERSITY, ROHTAK</div>
@@ -475,7 +530,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
         <table class="ec23-grid-table">
           <thead>
             <tr>
-              <th style="width:74px;text-align:center;">Serial No.</th>
+              <th style="width:76px;text-align:center;">Serial No.</th>
               <th style="width:24%;">Name</th>
               <th style="width:18%;">Designation</th>
               <th style="width:14%;text-align:center;">Room</th>
@@ -514,7 +569,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       const key = normNameKey(s.name) || s.name.toLowerCase();
       const draft = rowDrafts[key] || {
         onShift: false,
-        role: s.designation || "Assistant",
+        role: normalizeEc23Designation(s.designation || "Assistant"),
         room: "",
         beneficiaryId: s.beneficiaryId || "",
         rollRange: "",
@@ -525,7 +580,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
 
       const effRole = getEffectiveRoleForDraft(s.name, draft);
       const roomMeta = findSeatingRoomMeta(draft.room);
-      const allotted = draft.onShift ? (roomMeta?.seats ?? draft.seats ?? 0) : 0;
+      const allotted = draft.onShift && isAssistantRole(effRole) ? (roomMeta?.seats ?? draft.seats ?? 0) : "";
 
       return `
         <tr class="${draft.onShift ? "" : "off-row"}">
@@ -533,7 +588,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
             <input type="checkbox" class="duty-onshift" data-staff="${esc(s.name)}" ${draft.onShift ? "checked" : ""} ${isLocked ? "disabled" : ""} />
           </td>
           <td><b>${esc(s.name)}</b></td>
-          <td>${esc(s.designation || "-")}</td>
+          <td>${esc(normalizeEc23Designation(s.designation || "-"))}</td>
           <td>
             <select class="duty-role-sel" data-staff="${esc(s.name)}" ${isLocked ? "disabled" : ""}>
               ${EFFECTIVE_ROLES.map((r) => `<option value="${esc(r)}" ${r === effRole ? "selected" : ""}>${esc(r)}</option>`).join("")}
@@ -555,7 +610,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       chk.addEventListener("change", () => {
         const key = normNameKey(chk.dataset.staff) || chk.dataset.staff.toLowerCase();
         const master = staffMaster.find((x) => (normNameKey(x.name) || x.name.toLowerCase()) === key);
-        const cur = rowDrafts[key] || { role: master?.designation || "Assistant", room: "", beneficiaryId: master?.beneficiaryId || "" };
+        const cur = rowDrafts[key] || { role: normalizeEc23Designation(master?.designation || "Assistant"), room: "", beneficiaryId: master?.beneficiaryId || "" };
         rowDrafts[key] = { ...cur, onShift: chk.checked };
         renderTable();
       })
@@ -564,8 +619,8 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     tbody.querySelectorAll(".duty-role-sel").forEach((sel) =>
       sel.addEventListener("change", () => {
         const key = normNameKey(sel.dataset.staff) || sel.dataset.staff.toLowerCase();
-        rowDrafts[key] = { ...(rowDrafts[key] || { onShift: true }), role: sel.value };
-        renderOfficialPreview();
+        rowDrafts[key] = { ...(rowDrafts[key] || { onShift: true }), role: normalizeEc23Designation(sel.value) };
+        renderTable();
       })
     );
 
@@ -730,7 +785,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       .ec23-sub { text-align: center; font-size: 13px; margin: 4px 0 10px; }
       .ec23-note { text-align: center; font-size: 11px; margin: 6px 0 10px; }
       .ec23-meta-table, .ec23-grid-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12.5px; }
-      .ec23-meta-table td, .ec23-grid-table th, .ec23-grid-table td { border: 1.2px solid #000; padding: 6px 8px; word-wrap: break-word; }
+      .ec23-meta-table td, .ec23-grid-table th, .ec23-grid-table td { border: 1.2px solid #000; padding: 6px 8px; word-wrap: break-word; vertical-align: middle; }
       .ec23-meta-table .lbl { font-weight: 700; width: 22%; background: #fafafa; }
       .ec23-meta-table .val { width: 28%; }
       .ec23-grid-table th { background: #f3f4f6; font-weight: 700; }
@@ -750,12 +805,12 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       .filter((r) => !isExcludedFromEc23(r.role))
       .map((r) => {
         const meta = findSeatingRoomMeta(r.room);
-        const seats = meta?.seats ?? r.seats ?? 0;
+        const seats = isAssistantRole(r.role) ? (meta?.seats ?? r.seats ?? 0) : "-";
         return `
           <div class="slip">
             <div><b>${esc(prof.collegeName || "GOVT. COLLEGE SAMPLA")} (${esc(prof.centreCode || "819")})</b> — Duty Slip</div>
             <div style="margin-top:6px;"><b>Date / Shift:</b> ${esc(fmtDate(activeDate))} (${esc(activeShift)}) | <b>Room:</b> ${esc(r.room || "On Duty")}</div>
-            <div><b>Role:</b> ${esc(r.role)} | <b>Staff:</b> ${esc(r.staffName)} | <b>Ben ID:</b> ${esc(r.beneficiaryId || "-")}</div>
+            <div><b>Role:</b> ${esc(normalizeEc23Designation(r.role))} | <b>Staff:</b> ${esc(r.staffName)} | <b>Ben ID:</b> ${esc(r.beneficiaryId || "-")}</div>
             <div><b>Seats:</b> ${esc(seats)} | <b>Roll Range:</b> ${esc(meta?.rollRange || r.rollRange || "-")} | <b>QPIDs:</b> ${esc((meta?.codes || r.codes || []).join(", ") || "-")}</div>
           </div>
         `;
@@ -777,10 +832,10 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
           centreSupdt,
           deputySupdt,
           r.staffName,
-          r.role,
+          normalizeEc23Designation(r.role),
           r.room || "On Duty",
           r.beneficiaryId || "",
-          meta?.seats ?? r.seats ?? 0,
+          isAssistantRole(r.role) ? (meta?.seats ?? r.seats ?? 0) : "",
           meta?.rollRange || r.rollRange || "",
           (meta?.codes || r.codes || []).join(", ")
         ];
