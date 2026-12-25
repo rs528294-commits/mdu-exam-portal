@@ -469,3 +469,88 @@ export function listStaffMasterRecords(rawStaffObj) {
     beneficiaryId: String(s["Beneficiary ID"] ?? s.beneficiaryId ?? "").trim().toUpperCase()
   }));
 }
+
+export async function importLegacyDutyAndLocksFromWorkbook(workbook, username = "") {
+  const centreCode = await getMyCentreCode();
+  const targetUser = normUser(username);
+  const sheetToRows = (name) =>
+    workbook?.Sheets?.[name] ? window.XLSX.utils.sheet_to_json(workbook.Sheets[name]) : [];
+
+  const sameUser = (row) => {
+    const ru = normUser(row?.Username ?? row?.username);
+    return !targetUser || !ru || ru === targetUser;
+  };
+
+  const dutyRows = sheetToRows("Duty_State_Store").filter(sameUser);
+  const seatingRows = sheetToRows("Seating_State_Store").filter(sameUser);
+  const lockRows = sheetToRows("Locks_Master").filter(sameUser);
+
+  const seatingByFrame = new Map();
+  for (const r of seatingRows) {
+    const iso = normalizeDateISO(r.Date ?? r["Exam Date"] ?? r.date ?? "");
+    const shiftNorm = normShift(r.Shift ?? r.shift ?? "Morning");
+    if (!iso) continue;
+    const fk = frameKey(iso, shiftNorm);
+    if (!seatingByFrame.has(fk)) seatingByFrame.set(fk, []);
+    seatingByFrame.get(fk).push({
+      room: r.RoomNo ?? r["Room No"] ?? r.room ?? "",
+      roll: r.RollNumber ?? r.RollNo ?? r.roll ?? "",
+      code: r.PaperCode ?? r["Paper Code"] ?? r.code ?? ""
+    });
+  }
+
+  const roomMetaByFrame = new Map();
+  for (const [fk, recs] of seatingByFrame.entries()) {
+    roomMetaByFrame.set(fk, buildSeatingRoomSummary({ records: recs }).byRoom);
+  }
+
+  let dutyImported = 0;
+  for (const r of dutyRows) {
+    const iso = normalizeDateISO(r.Date ?? r["Exam Date"] ?? r.date ?? "");
+    const shiftNorm = normShift(r.Shift ?? r.shift ?? "Morning");
+    const staffName = String(r.StaffName ?? r.staffName ?? r.Name ?? "").trim();
+    if (!iso || !staffName) continue;
+
+    const fk = frameKey(iso, shiftNorm);
+    const room = String(r.RoomAssigned ?? r.room ?? r.RoomNo ?? "").trim();
+    const role = String(r.EffectiveRole ?? r.role ?? r.BaseDesignation ?? "Assistant").trim();
+    const roomMeta = roomMetaByFrame.get(fk)?.[normRoomKey(room)] || null;
+
+    const safeKey = `imp_${role}_${room || "center"}_${staffName}`
+      .replace(/[^A-Za-z0-9_-]/g, "_")
+      .slice(0, 80);
+
+    await set(ref(rtdb, `centers/${centreCode}/dutyAssignments/${fk}/${safeKey}`), {
+      username: normUser(username) || username,
+      date: iso,
+      shift: shiftNorm,
+      room: roomMeta?.room || room,
+      role,
+      staffName,
+      beneficiaryId: String(r.BeneficiaryID ?? r.beneficiaryId ?? "").trim().toUpperCase(),
+      rollRange: roomMeta?.rollRange || "",
+      seats: roomMeta?.seats ?? (Number(r.ShiftStrength ?? r.seats ?? 0) || 0),
+      codes: roomMeta?.codes || [],
+      updatedAt: new Date().toISOString()
+    });
+    dutyImported++;
+  }
+
+  let locksImported = 0;
+  for (const r of lockRows) {
+    const iso = normalizeDateISO(r.Date ?? r["Exam Date"] ?? r.date ?? "");
+    const shiftNorm = normShift(r.Shift ?? r.shift ?? "Morning");
+    const modKey = String(r.ModuleKey ?? r.moduleKey ?? "").trim().toLowerCase();
+    if (!iso || modKey !== "duty") continue;
+
+    const fk = frameKey(iso, shiftNorm);
+    await set(ref(rtdb, `centers/${centreCode}/locks/${fk}/duty`), {
+      locked: toTruthyLock(r.IsLocked ?? r.locked),
+      updatedBy: username,
+      updatedAt: new Date().toISOString()
+    });
+    locksImported++;
+  }
+
+  return { dutyImported, locksImported, framesWithSeating: seatingByFrame.size };
+}
