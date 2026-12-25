@@ -5,362 +5,176 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MDU Exam Portal</title>
   <style>
+    * { box-sizing: border-box; }
     body { font-family: Arial, sans-serif; margin: 0; background: #f4f6f9; color: #1f2937; }
-    .wrap { max-width: 1040px; margin: 28px auto; padding: 0 16px; }
-    .card { background: #fff; border-radius: 10px; padding: 20px; box-shadow: 0 2px 10px rgba(0,0,0,0.06); margin-bottom: 16px; }
-    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
-    input, select, button { padding: 9px 12px; border-radius: 8px; border: 1px solid #cbd5e1; font-size: 14px; background: #fff; }
+    .login-wrap { max-width: 480px; margin: 72px auto; padding: 0 16px; }
+    .card { background: #fff; border-radius: 10px; padding: 18px; box-shadow: 0 2px 10px rgba(0,0,0,0.06); margin-bottom: 14px; }
+    .shell { display: flex; min-height: 100vh; }
+    .sidebar { width: 245px; background: #0f172a; color: #e2e8f0; padding: 16px 10px; flex-shrink: 0; display: flex; flex-direction: column; gap: 6px; }
+    .brand { font-weight: 700; font-size: 16px; padding: 8px 10px 14px; border-bottom: 1px solid #334155; margin-bottom: 6px; color: #fff; }
+    .nav-btn { width: 100%; text-align: left; background: transparent; color: #cbd5e1; border: none; padding: 10px 12px; border-radius: 8px; cursor: pointer; font-size: 13.5px; }
+    .nav-btn:hover { background: #1e293b; color: #fff; }
+    .nav-btn.active { background: #0f766e; color: #fff; font-weight: 600; }
+    .main { flex: 1; padding: 20px; overflow-x: auto; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    input, select, button { padding: 8px 11px; border-radius: 7px; border: 1px solid #cbd5e1; font-size: 13.5px; background: #fff; }
     button { background: #0f766e; color: #fff; border: none; cursor: pointer; font-weight: 600; }
     button.secondary { background: #475569; }
     button.warn { background: #b45309; }
     button.ghost { background: #e2e8f0; color: #0f172a; padding: 5px 9px; font-size: 12px; }
-    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-top: 14px; }
-    .stat { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; }
-    .stat b { display: block; font-size: 22px; color: #0f766e; }
-    .err { color: #b91c1c; margin-top: 8px; font-size: 13px; }
-    .ok { color: #0f766e; margin-top: 8px; font-size: 13px; }
-    .hidden { display: none; }
-    .section { margin-top: 20px; padding-top: 16px; border-top: 1px solid #e2e8f0; }
-    .subbox { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 14px; }
+    .stat { background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; }
+    .stat b { display: block; font-size: 20px; color: #0f766e; }
+    .subtabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+    .subtab { background: #e2e8f0; color: #0f172a; padding: 7px 11px; font-size: 12.5px; }
+    .subtab.active { background: #0f766e; color: #fff; }
+    .subbox { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px; margin-bottom: 10px; }
     table { width: 100%; border-collapse: collapse; background: #fff; margin-top: 8px; }
-    th, td { padding: 7px 10px; border-bottom: 1px solid #e2e8f0; text-align: left; font-size: 13px; }
+    th, td { padding: 7px 9px; border-bottom: 1px solid #e2e8f0; text-align: left; font-size: 13px; }
     th { background: #f1f5f9; }
     .badge { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; }
     .badge-ov { background: #fef3c7; color: #92400e; }
     .badge-base { background: #e2e8f0; color: #334155; }
+    .err { color: #b91c1c; font-size: 13px; margin: 6px 0; }
+    .ok { color: #0f766e; font-size: 13px; margin: 6px 0; }
+    .hidden { display: none !important; }
+    @media (max-width: 780px) {
+      .shell { flex-direction: column; }
+      .sidebar { width: 100%; flex-direction: row; flex-wrap: wrap; }
+      .brand { width: 100%; }
+      .nav-btn { width: auto; }
+    }
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <div id="loginCard" class="card">
-      <h2>MDU Exam Portal — Login</h2>
+  <div id="loginCard" class="login-wrap">
+    <div class="card">
+      <h2 style="margin-top:0;">MDU Exam Portal — Login</h2>
       <form id="loginForm" class="row">
-        <input id="username" type="text" placeholder="Username (pawan / gckharkhoda)" required />
-        <input id="password" type="password" placeholder="Password" required />
-        <button type="submit">Login</button>
+        <input id="username" type="text" placeholder="Username (pawan / gckharkhoda)" required style="flex:1;min-width:200px;" />
+        <input id="password" type="password" placeholder="Password" required style="flex:1;min-width:200px;" />
+        <button type="submit" style="width:100%;">Login</button>
       </form>
       <div id="loginError" class="err"></div>
     </div>
+  </div>
 
-    <div id="appCard" class="card hidden">
-      <div class="row" style="justify-content: space-between;">
+  <div id="appShell" class="shell hidden">
+    <aside class="sidebar">
+      <div class="brand">MDU Exam Portal</div>
+      <button class="nav-btn active" data-view="master">⚙️ 1. Master Control Panel</button>
+      <button class="nav-btn" data-view="seating">🪑 2. Seating Plan Studio</button>
+      <button class="nav-btn" data-view="memo">📝 3. Live Memo &amp; Absentee</button>
+      <button class="nav-btn" data-view="duty">📋 4. Staff Duty Board</button>
+      <button class="nav-btn" data-view="billing">💰 5. 3-Category Billing</button>
+      <button class="nav-btn" data-view="strength">📊 6. Consolidated Strength</button>
+      <button class="nav-btn" data-view="answersheet">📄 7. Answer Sheet Record</button>
+      <button class="nav-btn" data-view="bookreg">📘 8. Answer Book Register</button>
+      <button id="logoutBtn" class="nav-btn" style="margin-top:auto;background:#334155;">🚪 Logout</button>
+    </aside>
+
+    <main class="main">
+      <div class="card row" style="justify-content:space-between;">
         <div>
-          <h2 id="collegeTitle" style="margin: 0;"></h2>
+          <h2 id="collegeTitle" style="margin:0;"></h2>
           <small id="centerMeta"></small>
         </div>
-        <button id="logoutBtn" class="secondary" type="button">Logout</button>
       </div>
 
       <div class="stats">
-        <div class="stat"><span id="staffCount"><b>0</b></span>Staff Master</div>
-        <div class="stat"><span id="roomsCount"><b>0</b></span>Rooms Master</div>
-        <div class="stat"><span id="scheduleCount"><b>0</b></span>Exam Schedule</div>
-        <div class="stat"><span id="studentsCount"><b>0</b></span>Students</div>
+        <div class="stat"><b id="staffCount">0</b>Staff Master</div>
+        <div class="stat"><b id="roomsCount">0</b>Rooms Master</div>
+        <div class="stat"><b id="scheduleCount">0</b>Exam Schedule</div>
+        <div class="stat"><b id="studentsCount">0</b>Students</div>
       </div>
 
-      <div class="section">
-        <h3 style="margin: 0 0 10px;">Rooms Master &amp; Daily / Shift Layout</h3>
-
-        <div class="subbox">
-          <strong style="display:block; margin-bottom:8px;">Date &amp; Shift Filter (Overrides)</strong>
-          <div class="row">
-            <input id="shiftDate" type="date" />
-            <select id="shiftName">
-              <option value="morning">Morning</option>
-              <option value="evening">Evening</option>
-            </select>
-            <select id="overrideRoomSelect" style="min-width: 180px;">
-              <option value="">Select Room for Override</option>
-            </select>
-            <button id="resetOverrideBtn" class="warn" type="button">Reset Shift Override</button>
-          </div>
-        </div>
-
-        <form id="roomForm" class="row" style="margin-bottom: 8px;">
-          <input id="roomId" type="hidden" />
-          <input id="roomName" type="text" placeholder="Room Name (e.g. Room No. 26)" required />
-          <input id="roomCapacity" type="number" min="0" placeholder="Capacity" style="width: 115px;" />
-          <input id="roomRows" type="text" placeholder="Rows (e.g. [8,8,7,7])" required style="width: 185px;" />
-          <button id="saveMasterBtn" type="submit">Save Master Room</button>
-          <button id="saveShiftBtn" class="secondary" type="button">Save for Date &amp; Shift</button>
-          <button id="clearRoomFormBtn" class="ghost" type="button">Clear</button>
-        </form>
-
-        <div id="roomMsg" class="ok"></div>
-        <div id="roomErr" class="err"></div>
-        <div id="roomsList"><small>Loading rooms...</small></div>
-      </div>
-    </div>
+      <div id="viewContainer" class="card"></div>
+    </main>
   </div>
 
   <script type="module">
     import { loginCenter, logoutCenter, watchAuth } from "./auth/auth.service.js";
     import { loadMastersSummary } from "./services/masters.service.js";
-    import {
-      subscribeRoomsMaster,
-      subscribeShiftRoomOverrides,
-      saveMasterRoom,
-      saveShiftRoomOverride,
-      resetShiftRoomOverride,
-      normalizeRows,
-      rowsCapacity
-    } from "./services/rooms.service.js";
+    import { mountMasterControl } from "./modules/master-control.ui.js";
 
     const loginCard = document.getElementById("loginCard");
-    const appCard = document.getElementById("appCard");
-    const loginForm = document.getElementById("loginForm");
-    const loginError = document.getElementById("loginError");
+    const appShell = document.getElementById("appShell");
+    const viewContainer = document.getElementById("viewContainer");
+    let activeProfile = null;
+    let unmountActive = null;
 
-    const shiftDateEl = document.getElementById("shiftDate");
-    const shiftNameEl = document.getElementById("shiftName");
-    const overrideRoomSelectEl = document.getElementById("overrideRoomSelect");
-    const roomForm = document.getElementById("roomForm");
-    const roomMsg = document.getElementById("roomMsg");
-    const roomErr = document.getElementById("roomErr");
-    const roomsList = document.getElementById("roomsList");
-
-    let activeUsername = "";
-    let masterRooms = [];
-    let shiftOverrides = {};
-    let unsubRooms = null;
-    let unsubOverrides = null;
-
-    const todayStr = new Date().toISOString().slice(0, 10);
-    shiftDateEl.value = todayStr;
-
-    function escapeHtml(value) {
-      return String(value ?? "")
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
-    }
-
-    function clearRoomMessages() {
-      roomMsg.textContent = "";
-      roomErr.textContent = "";
-    }
-
-    function fillFormFromRoom(roomId) {
-      const base = masterRooms.find((r) => r.id === roomId);
-      if (!base) return;
-      const ov = shiftOverrides[roomId];
-      const rows = ov ? normalizeRows(ov.Row ?? ov.rows ?? base.rows) : base.rows;
-      const cap = ov ? Number(ov.Capacity ?? ov.capacity ?? rowsCapacity(rows)) : base.capacity;
-
-      document.getElementById("roomId").value = base.id;
-      document.getElementById("roomName").value = base.roomName;
-      document.getElementById("roomCapacity").value = cap;
-      document.getElementById("roomRows").value = JSON.stringify(rows);
-      overrideRoomSelectEl.value = base.id;
-    }
-
-    function syncRoomDropdown() {
-      const currentVal = overrideRoomSelectEl.value;
-      overrideRoomSelectEl.innerHTML =
-        `<option value="">Select Room for Override</option>` +
-        masterRooms
-          .map((r) => `<option value="${escapeHtml(r.id)}">${escapeHtml(r.roomName)}</option>`)
-          .join("");
-      if (masterRooms.some((r) => r.id === currentVal)) {
-        overrideRoomSelectEl.value = currentVal;
-      }
-    }
-
-    function renderRooms() {
-      syncRoomDropdown();
-      document.getElementById("roomsCount").innerHTML = `<b>${masterRooms.length}</b>`;
-
-      if (!masterRooms.length) {
-        roomsList.innerHTML = "<small>No rooms found for this centre.</small>";
-        return;
-      }
-
-      const rowsHtml = masterRooms
-        .map((base) => {
-          const ov = shiftOverrides[base.id];
-          const effRows = ov ? normalizeRows(ov.Row ?? ov.rows ?? base.rows) : base.rows;
-          const effCap = ov
-            ? Number(ov.Capacity ?? ov.capacity ?? rowsCapacity(effRows))
-            : base.capacity;
-          const badge = ov
-            ? `<span class="badge badge-ov">Shift Override</span>`
-            : `<span class="badge badge-base">Master</span>`;
-
-          return `
-            <tr>
-              <td>${escapeHtml(base.roomName)}</td>
-              <td>${escapeHtml(base.capacity)}</td>
-              <td>${escapeHtml(JSON.stringify(base.rows))}</td>
-              <td><b>${escapeHtml(effCap)}</b></td>
-              <td>${escapeHtml(JSON.stringify(effRows))}</td>
-              <td>${badge}</td>
-              <td>
-                <button type="button" class="ghost" data-pick-room="${escapeHtml(base.id)}">Edit</button>
-              </td>
-            </tr>`;
-        })
-        .join("");
-
-      roomsList.innerHTML = `
-        <table>
-          <thead>
-            <tr>
-              <th>Room Name</th>
-              <th>Base Cap</th>
-              <th>Base Rows</th>
-              <th>Shift Cap</th>
-              <th>Shift Rows</th>
-              <th>Status</th>
-              <th>Action</th>
-            </tr>
-          </thead>
-          <tbody>${rowsHtml}</tbody>
-        </table>`;
-
-      roomsList.querySelectorAll("[data-pick-room]").forEach((btn) => {
-        btn.addEventListener("click", () => fillFormFromRoom(btn.getAttribute("data-pick-room")));
-      });
-    }
-
-    function resubscribeOverrides() {
-      if (unsubOverrides) {
-        unsubOverrides();
-        unsubOverrides = null;
-      }
-      if (!activeUsername || !shiftDateEl.value) return;
-      unsubOverrides = subscribeShiftRoomOverrides(
-        shiftDateEl.value,
-        shiftNameEl.value,
-        (data) => {
-          shiftOverrides = data || {};
-          renderRooms();
-        }
+    function openView(view) {
+      document.querySelectorAll(".nav-btn[data-view]").forEach((b) =>
+        b.classList.toggle("active", b.dataset.view === view)
       );
+      if (unmountActive) { unmountActive(); unmountActive = null; }
+      if (!activeProfile) return;
+
+      if (view === "master") {
+        unmountActive = mountMasterControl(viewContainer, {
+          username: activeProfile.username || "",
+          onRoomCount: (n) => (document.getElementById("roomsCount").textContent = n),
+          onStaffCount: (n) => (document.getElementById("staffCount").textContent = n),
+          onScheduleCount: (n) => (document.getElementById("scheduleCount").textContent = n),
+          onStudentCount: (n) => (document.getElementById("studentsCount").textContent = n)
+        });
+      } else {
+        const titles = {
+          seating: "🪑 2. Seating Plan Studio",
+          memo: "📝 3. Live Memo & Absentee",
+          duty: "📋 4. Staff Duty Board",
+          billing: "💰 5. 3-Category Billing",
+          strength: "📊 6. Consolidated Strength",
+          answersheet: "📄 7. Answer Sheet Record",
+          bookreg: "📘 8. Answer Book Register"
+        };
+        viewContainer.innerHTML = `<h3 style="margin-top:0;">${titles[view] || view}</h3><p style="color:#64748b;">Ready for module paste — agla batch paste karte hi yeh tab live ho jayega.</p>`;
+      }
     }
 
-    function cleanupListeners() {
-      if (unsubRooms) {
-        unsubRooms();
-        unsubRooms = null;
-      }
-      if (unsubOverrides) {
-        unsubOverrides();
-        unsubOverrides = null;
-      }
-      masterRooms = [];
-      shiftOverrides = {};
-    }
+    document.querySelectorAll(".nav-btn[data-view]").forEach((btn) =>
+      btn.addEventListener("click", () => openView(btn.dataset.view))
+    );
 
-    loginForm.addEventListener("submit", async (e) => {
+    document.getElementById("loginForm").addEventListener("submit", async (e) => {
       e.preventDefault();
-      loginError.textContent = "";
+      document.getElementById("loginError").textContent = "";
       try {
         await loginCenter(
           document.getElementById("username").value.trim(),
           document.getElementById("password").value
         );
       } catch (err) {
-        loginError.textContent = err.message || "Login failed";
+        document.getElementById("loginError").textContent = err.message || "Login failed";
       }
     });
 
     document.getElementById("logoutBtn").addEventListener("click", async () => {
-      cleanupListeners();
+      if (unmountActive) { unmountActive(); unmountActive = null; }
       await logoutCenter();
     });
 
-    shiftDateEl.addEventListener("change", resubscribeOverrides);
-    shiftNameEl.addEventListener("change", resubscribeOverrides);
-    overrideRoomSelectEl.addEventListener("change", () => {
-      if (overrideRoomSelectEl.value) fillFormFromRoom(overrideRoomSelectEl.value);
-    });
-
-    document.getElementById("clearRoomFormBtn").addEventListener("click", () => {
-      roomForm.reset();
-      document.getElementById("roomId").value = "";
-      overrideRoomSelectEl.value = "";
-      clearRoomMessages();
-    });
-
-    roomForm.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      clearRoomMessages();
-      try {
-        await saveMasterRoom({
-          id: document.getElementById("roomId").value,
-          roomName: document.getElementById("roomName").value,
-          capacity: document.getElementById("roomCapacity").value,
-          rows: document.getElementById("roomRows").value,
-          username: activeUsername
-        });
-        roomMsg.textContent = "Master room saved to Realtime Database.";
-      } catch (err) {
-        roomErr.textContent = err.message || "Failed to save master room";
-      }
-    });
-
-    document.getElementById("saveShiftBtn").addEventListener("click", async () => {
-      clearRoomMessages();
-      try {
-        const roomId = document.getElementById("roomId").value || overrideRoomSelectEl.value;
-        await saveShiftRoomOverride({
-          date: shiftDateEl.value,
-          shift: shiftNameEl.value,
-          roomId,
-          capacity: document.getElementById("roomCapacity").value,
-          rows: document.getElementById("roomRows").value,
-          username: activeUsername
-        });
-        roomMsg.textContent = `Saved override for ${shiftDateEl.value} (${shiftNameEl.value}).`;
-      } catch (err) {
-        roomErr.textContent = err.message || "Failed to save shift override";
-      }
-    });
-
-    document.getElementById("resetOverrideBtn").addEventListener("click", async () => {
-      clearRoomMessages();
-      try {
-        const roomId = document.getElementById("roomId").value || overrideRoomSelectEl.value;
-        if (!roomId) throw new Error("Pehle koi room select ya Edit karein.");
-        await resetShiftRoomOverride(shiftDateEl.value, shiftNameEl.value, roomId);
-        fillFormFromRoom(roomId);
-        roomMsg.textContent = `Reset override for ${shiftDateEl.value} (${shiftNameEl.value}).`;
-      } catch (err) {
-        roomErr.textContent = err.message || "Failed to reset override";
-      }
-    });
-
     watchAuth(async (profile) => {
-      cleanupListeners();
-
+      if (unmountActive) { unmountActive(); unmountActive = null; }
+      activeProfile = profile;
       if (!profile) {
-        activeUsername = "";
-        appCard.classList.add("hidden");
+        appShell.classList.add("hidden");
         loginCard.classList.remove("hidden");
         return;
       }
-
-      activeUsername = profile.username || "";
       loginCard.classList.add("hidden");
-      appCard.classList.remove("hidden");
-
+      appShell.classList.remove("hidden");
       document.getElementById("collegeTitle").textContent = profile.collegeName || profile.username;
       document.getElementById("centerMeta").textContent =
         `User: ${profile.username} | Centre Code: ${profile.centreCode || "-"}`;
 
       const summary = await loadMastersSummary(profile.username);
-      document.getElementById("staffCount").innerHTML = `<b>${summary.staff}</b>`;
-      document.getElementById("roomsCount").innerHTML = `<b>${summary.rooms}</b>`;
-      document.getElementById("scheduleCount").innerHTML = `<b>${summary.schedule}</b>`;
-      document.getElementById("studentsCount").innerHTML = `<b>${summary.students}</b>`;
+      document.getElementById("staffCount").textContent = summary.staff;
+      document.getElementById("roomsCount").textContent = summary.rooms;
+      document.getElementById("scheduleCount").textContent = summary.schedule;
+      document.getElementById("studentsCount").textContent = summary.students;
 
-      roomsList.innerHTML = "<small>Loading rooms...</small>";
-      unsubRooms = subscribeRoomsMaster((list) => {
-        masterRooms = list;
-        renderRooms();
-      });
-      resubscribeOverrides();
+      openView("master");
     });
   </script>
 </body>
