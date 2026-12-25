@@ -6,12 +6,14 @@
   <title>MDU Exam Portal</title>
   <style>
     body { font-family: Arial, sans-serif; margin: 0; background: #f4f6f9; color: #1f2937; }
-    .wrap { max-width: 960px; margin: 32px auto; padding: 0 16px; }
+    .wrap { max-width: 1040px; margin: 28px auto; padding: 0 16px; }
     .card { background: #fff; border-radius: 10px; padding: 20px; box-shadow: 0 2px 10px rgba(0,0,0,0.06); margin-bottom: 16px; }
     .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
-    input, button { padding: 10px 12px; border-radius: 8px; border: 1px solid #cbd5e1; font-size: 14px; }
+    input, select, button { padding: 9px 12px; border-radius: 8px; border: 1px solid #cbd5e1; font-size: 14px; background: #fff; }
     button { background: #0f766e; color: #fff; border: none; cursor: pointer; font-weight: 600; }
     button.secondary { background: #475569; }
+    button.warn { background: #b45309; }
+    button.ghost { background: #e2e8f0; color: #0f172a; padding: 5px 9px; font-size: 12px; }
     .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-top: 14px; }
     .stat { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; }
     .stat b { display: block; font-size: 22px; color: #0f766e; }
@@ -19,9 +21,13 @@
     .ok { color: #0f766e; margin-top: 8px; font-size: 13px; }
     .hidden { display: none; }
     .section { margin-top: 20px; padding-top: 16px; border-top: 1px solid #e2e8f0; }
-    table { width: 100%; border-collapse: collapse; background: #fff; }
-    th, td { padding: 7px 10px; border-bottom: 1px solid #e2e8f0; text-align: left; font-size: 14px; }
+    .subbox { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+    table { width: 100%; border-collapse: collapse; background: #fff; margin-top: 8px; }
+    th, td { padding: 7px 10px; border-bottom: 1px solid #e2e8f0; text-align: left; font-size: 13px; }
     th { background: #f1f5f9; }
+    .badge { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+    .badge-ov { background: #fef3c7; color: #92400e; }
+    .badge-base { background: #e2e8f0; color: #334155; }
   </style>
 </head>
 <body>
@@ -53,13 +59,33 @@
       </div>
 
       <div class="section">
-        <h3 style="margin: 0 0 10px;">Rooms Master</h3>
-        <form id="roomForm" class="row" style="margin-bottom: 12px;">
+        <h3 style="margin: 0 0 10px;">Rooms Master &amp; Daily / Shift Layout</h3>
+
+        <div class="subbox">
+          <strong style="display:block; margin-bottom:8px;">Date &amp; Shift Filter (Overrides)</strong>
+          <div class="row">
+            <input id="shiftDate" type="date" />
+            <select id="shiftName">
+              <option value="morning">Morning</option>
+              <option value="evening">Evening</option>
+            </select>
+            <select id="overrideRoomSelect" style="min-width: 180px;">
+              <option value="">Select Room for Override</option>
+            </select>
+            <button id="resetOverrideBtn" class="warn" type="button">Reset Shift Override</button>
+          </div>
+        </div>
+
+        <form id="roomForm" class="row" style="margin-bottom: 8px;">
+          <input id="roomId" type="hidden" />
           <input id="roomName" type="text" placeholder="Room Name (e.g. Room No. 26)" required />
-          <input id="roomCapacity" type="number" min="1" placeholder="Capacity" required style="width: 115px;" />
-          <input id="roomRows" type="text" placeholder="Rows (e.g. [8,8,7,7])" required style="width: 180px;" />
-          <button type="submit">Save Room</button>
+          <input id="roomCapacity" type="number" min="0" placeholder="Capacity" style="width: 115px;" />
+          <input id="roomRows" type="text" placeholder="Rows (e.g. [8,8,7,7])" required style="width: 185px;" />
+          <button id="saveMasterBtn" type="submit">Save Master Room</button>
+          <button id="saveShiftBtn" class="secondary" type="button">Save for Date &amp; Shift</button>
+          <button id="clearRoomFormBtn" class="ghost" type="button">Clear</button>
         </form>
+
         <div id="roomMsg" class="ok"></div>
         <div id="roomErr" class="err"></div>
         <div id="roomsList"><small>Loading rooms...</small></div>
@@ -70,19 +96,37 @@
   <script type="module">
     import { loginCenter, logoutCenter, watchAuth } from "./auth/auth.service.js";
     import { loadMastersSummary } from "./services/masters.service.js";
-    import { subscribeRooms, saveRoom } from "./services/rooms.service.js";
+    import {
+      subscribeRoomsMaster,
+      subscribeShiftRoomOverrides,
+      saveMasterRoom,
+      saveShiftRoomOverride,
+      resetShiftRoomOverride,
+      normalizeRows,
+      rowsCapacity
+    } from "./services/rooms.service.js";
 
     const loginCard = document.getElementById("loginCard");
     const appCard = document.getElementById("appCard");
     const loginForm = document.getElementById("loginForm");
     const loginError = document.getElementById("loginError");
+
+    const shiftDateEl = document.getElementById("shiftDate");
+    const shiftNameEl = document.getElementById("shiftName");
+    const overrideRoomSelectEl = document.getElementById("overrideRoomSelect");
     const roomForm = document.getElementById("roomForm");
     const roomMsg = document.getElementById("roomMsg");
     const roomErr = document.getElementById("roomErr");
     const roomsList = document.getElementById("roomsList");
 
     let activeUsername = "";
-    let unsubscribeRooms = null;
+    let masterRooms = [];
+    let shiftOverrides = {};
+    let unsubRooms = null;
+    let unsubOverrides = null;
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    shiftDateEl.value = todayStr;
 
     function escapeHtml(value) {
       return String(value ?? "")
@@ -92,21 +136,70 @@
         .replace(/"/g, "&quot;");
     }
 
-    function renderRooms(rooms) {
-      document.getElementById("roomsCount").innerHTML = `<b>${rooms.length}</b>`;
-      if (!rooms.length) {
+    function clearRoomMessages() {
+      roomMsg.textContent = "";
+      roomErr.textContent = "";
+    }
+
+    function fillFormFromRoom(roomId) {
+      const base = masterRooms.find((r) => r.id === roomId);
+      if (!base) return;
+      const ov = shiftOverrides[roomId];
+      const rows = ov ? normalizeRows(ov.Row ?? ov.rows ?? base.rows) : base.rows;
+      const cap = ov ? Number(ov.Capacity ?? ov.capacity ?? rowsCapacity(rows)) : base.capacity;
+
+      document.getElementById("roomId").value = base.id;
+      document.getElementById("roomName").value = base.roomName;
+      document.getElementById("roomCapacity").value = cap;
+      document.getElementById("roomRows").value = JSON.stringify(rows);
+      overrideRoomSelectEl.value = base.id;
+    }
+
+    function syncRoomDropdown() {
+      const currentVal = overrideRoomSelectEl.value;
+      overrideRoomSelectEl.innerHTML =
+        `<option value="">Select Room for Override</option>` +
+        masterRooms
+          .map((r) => `<option value="${escapeHtml(r.id)}">${escapeHtml(r.roomName)}</option>`)
+          .join("");
+      if (masterRooms.some((r) => r.id === currentVal)) {
+        overrideRoomSelectEl.value = currentVal;
+      }
+    }
+
+    function renderRooms() {
+      syncRoomDropdown();
+      document.getElementById("roomsCount").innerHTML = `<b>${masterRooms.length}</b>`;
+
+      if (!masterRooms.length) {
         roomsList.innerHTML = "<small>No rooms found for this centre.</small>";
         return;
       }
-      const rowsHtml = rooms
-        .map(
-          (r) => `
+
+      const rowsHtml = masterRooms
+        .map((base) => {
+          const ov = shiftOverrides[base.id];
+          const effRows = ov ? normalizeRows(ov.Row ?? ov.rows ?? base.rows) : base.rows;
+          const effCap = ov
+            ? Number(ov.Capacity ?? ov.capacity ?? rowsCapacity(effRows))
+            : base.capacity;
+          const badge = ov
+            ? `<span class="badge badge-ov">Shift Override</span>`
+            : `<span class="badge badge-base">Master</span>`;
+
+          return `
             <tr>
-              <td>${escapeHtml(r.roomName)}</td>
-              <td>${escapeHtml(r.capacity)}</td>
-              <td>${escapeHtml(Array.isArray(r.rows) ? JSON.stringify(r.rows) : r.rows)}</td>
-            </tr>`
-        )
+              <td>${escapeHtml(base.roomName)}</td>
+              <td>${escapeHtml(base.capacity)}</td>
+              <td>${escapeHtml(JSON.stringify(base.rows))}</td>
+              <td><b>${escapeHtml(effCap)}</b></td>
+              <td>${escapeHtml(JSON.stringify(effRows))}</td>
+              <td>${badge}</td>
+              <td>
+                <button type="button" class="ghost" data-pick-room="${escapeHtml(base.id)}">Edit</button>
+              </td>
+            </tr>`;
+        })
         .join("");
 
       roomsList.innerHTML = `
@@ -114,12 +207,49 @@
           <thead>
             <tr>
               <th>Room Name</th>
-              <th>Capacity</th>
-              <th>Rows</th>
+              <th>Base Cap</th>
+              <th>Base Rows</th>
+              <th>Shift Cap</th>
+              <th>Shift Rows</th>
+              <th>Status</th>
+              <th>Action</th>
             </tr>
           </thead>
           <tbody>${rowsHtml}</tbody>
         </table>`;
+
+      roomsList.querySelectorAll("[data-pick-room]").forEach((btn) => {
+        btn.addEventListener("click", () => fillFormFromRoom(btn.getAttribute("data-pick-room")));
+      });
+    }
+
+    function resubscribeOverrides() {
+      if (unsubOverrides) {
+        unsubOverrides();
+        unsubOverrides = null;
+      }
+      if (!activeUsername || !shiftDateEl.value) return;
+      unsubOverrides = subscribeShiftRoomOverrides(
+        shiftDateEl.value,
+        shiftNameEl.value,
+        (data) => {
+          shiftOverrides = data || {};
+          renderRooms();
+        }
+      );
+    }
+
+    function cleanupListeners() {
+      if (unsubRooms) {
+        unsubRooms();
+        unsubRooms = null;
+      }
+      if (unsubOverrides) {
+        unsubOverrides();
+        unsubOverrides = null;
+      }
+      masterRooms = [];
+      shiftOverrides = {};
     }
 
     loginForm.addEventListener("submit", async (e) => {
@@ -135,37 +265,74 @@
       }
     });
 
-    document.getElementById("logoutBtn").addEventListener("click", () => {
-      if (unsubscribeRooms) {
-        unsubscribeRooms();
-        unsubscribeRooms = null;
-      }
-      logoutCenter();
+    document.getElementById("logoutBtn").addEventListener("click", async () => {
+      cleanupListeners();
+      await logoutCenter();
+    });
+
+    shiftDateEl.addEventListener("change", resubscribeOverrides);
+    shiftNameEl.addEventListener("change", resubscribeOverrides);
+    overrideRoomSelectEl.addEventListener("change", () => {
+      if (overrideRoomSelectEl.value) fillFormFromRoom(overrideRoomSelectEl.value);
+    });
+
+    document.getElementById("clearRoomFormBtn").addEventListener("click", () => {
+      roomForm.reset();
+      document.getElementById("roomId").value = "";
+      overrideRoomSelectEl.value = "";
+      clearRoomMessages();
     });
 
     roomForm.addEventListener("submit", async (e) => {
       e.preventDefault();
-      roomMsg.textContent = "";
-      roomErr.textContent = "";
+      clearRoomMessages();
       try {
-        await saveRoom({
+        await saveMasterRoom({
+          id: document.getElementById("roomId").value,
           roomName: document.getElementById("roomName").value,
           capacity: document.getElementById("roomCapacity").value,
           rows: document.getElementById("roomRows").value,
           username: activeUsername
         });
-        roomForm.reset();
-        roomMsg.textContent = "Room saved to Realtime Database.";
+        roomMsg.textContent = "Master room saved to Realtime Database.";
       } catch (err) {
-        roomErr.textContent = err.message || "Failed to save room";
+        roomErr.textContent = err.message || "Failed to save master room";
+      }
+    });
+
+    document.getElementById("saveShiftBtn").addEventListener("click", async () => {
+      clearRoomMessages();
+      try {
+        const roomId = document.getElementById("roomId").value || overrideRoomSelectEl.value;
+        await saveShiftRoomOverride({
+          date: shiftDateEl.value,
+          shift: shiftNameEl.value,
+          roomId,
+          capacity: document.getElementById("roomCapacity").value,
+          rows: document.getElementById("roomRows").value,
+          username: activeUsername
+        });
+        roomMsg.textContent = `Saved override for ${shiftDateEl.value} (${shiftNameEl.value}).`;
+      } catch (err) {
+        roomErr.textContent = err.message || "Failed to save shift override";
+      }
+    });
+
+    document.getElementById("resetOverrideBtn").addEventListener("click", async () => {
+      clearRoomMessages();
+      try {
+        const roomId = document.getElementById("roomId").value || overrideRoomSelectEl.value;
+        if (!roomId) throw new Error("Pehle koi room select ya Edit karein.");
+        await resetShiftRoomOverride(shiftDateEl.value, shiftNameEl.value, roomId);
+        fillFormFromRoom(roomId);
+        roomMsg.textContent = `Reset override for ${shiftDateEl.value} (${shiftNameEl.value}).`;
+      } catch (err) {
+        roomErr.textContent = err.message || "Failed to reset override";
       }
     });
 
     watchAuth(async (profile) => {
-      if (unsubscribeRooms) {
-        unsubscribeRooms();
-        unsubscribeRooms = null;
-      }
+      cleanupListeners();
 
       if (!profile) {
         activeUsername = "";
@@ -189,7 +356,11 @@
       document.getElementById("studentsCount").innerHTML = `<b>${summary.students}</b>`;
 
       roomsList.innerHTML = "<small>Loading rooms...</small>";
-      unsubscribeRooms = subscribeRooms(renderRooms);
+      unsubRooms = subscribeRoomsMaster((list) => {
+        masterRooms = list;
+        renderRooms();
+      });
+      resubscribeOverrides();
     });
   </script>
 </body>
