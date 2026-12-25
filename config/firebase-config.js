@@ -3,14 +3,14 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-aut
 import { getDatabase } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
 const firebaseConfig = {
-  apiKey: "AIzaSyBFOiDed2sweHidxrZwEaFhk7o0Hjqa5Go",
-  authDomain: "mdu-exam-portal.firebaseapp.com",
-  databaseURL: "https://mdu-exam-portal-default-rtdb.asia-southeast1.firebasedatabase.app",
-  projectId: "mdu-exam-portal",
-  storageBucket: "mdu-exam-portal.firebasestorage.app",
-  messagingSenderId: "254400684010",
-  appId: "1:254400684010:web:c048b777ce2d1c0cc91c93",
-  measurementId: "G-Q8TZNDGNCR"
+  apiKey: "AIzaSyCgz_Iiq_oYhBhZjHEh_nJJjByZlnS1A1w",
+  authDomain: "mdu-exam.firebaseapp.com",
+  databaseURL: "https://mdu-exam-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "mdu-exam",
+  storageBucket: "mdu-exam.firebasestorage.app",
+  messagingSenderId: "46133953001",
+  appId: "1:46133953001:web:bb71e560b5def9e1694b78",
+  measurementId: "G-2Y1WHYMXRF"
 };
 
 export const app = initializeApp(firebaseConfig);
