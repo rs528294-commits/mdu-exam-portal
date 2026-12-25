@@ -15,6 +15,21 @@ function toList(obj = {}) {
   }));
 }
 
+export function normalizeDateISO(raw) {
+  if (raw === null || raw === undefined || raw === "") return "";
+  if (typeof raw === "number" && raw > 20000 && raw < 100000) {
+    const dt = new Date(Math.round((raw - 25569) * 86400 * 1000));
+    return dt.toISOString().slice(0, 10);
+  }
+  const s = String(raw).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const m = s.slice(0, 10).match(/^(\d{2})[-\/](\d{2})[-\/](\d{4})$/);
+  if (m) return `${m[3]}-${m[2]}-${m[1]}`;
+  const parsed = new Date(s);
+  if (!Number.isNaN(parsed.getTime())) return parsed.toISOString().slice(0, 10);
+  return s.slice(0, 10);
+}
+
 export function normCode(val) {
   return String(val ?? "").replace(/\.0$/, "").replace(/[^0-9A-Za-z_-]/g, "").trim();
 }
@@ -23,8 +38,27 @@ export function seatPairKey(roll, code) {
   return `${String(roll ?? "").trim()}_${normCode(code)}`;
 }
 
+function mapFlatSeatingRow(row = {}) {
+  const roll = String(row.RollNumber ?? row["Roll No"] ?? row.roll ?? "").trim();
+  const code = normCode(row.PaperCode ?? row["Paper Code"] ?? row.code ?? "");
+  const room = String(row.RoomNo ?? row["Room No"] ?? row.room ?? "").trim();
+  const rowNo = Number(row.RowNo ?? row["Row No"] ?? row.row) || 1;
+  const benchNo = Number(row.BenchNo ?? row["Bench No"] ?? row.bench) || 1;
+  if (!roll || !room) return null;
+  return {
+    roll,
+    code,
+    course: String(row.Course ?? row.course ?? "").trim(),
+    sem: String(row.Semester ?? row.sem ?? "").trim(),
+    subject: String(row["Subject Name"] ?? row.subject ?? "").trim(),
+    room,
+    row: rowNo,
+    bench: benchNo
+  };
+}
+
 export async function loadExamDayStudents(date, shift) {
-  const isoDate = String(date || "").slice(0, 10);
+  const isoDate = normalizeDateISO(date);
   const shiftNorm = normShift(shift);
   if (!isoDate) return { strength: {}, students: [] };
 
@@ -37,7 +71,7 @@ export async function loadExamDayStudents(date, shift) {
   const codeMeta = {};
 
   toList(schedRaw || {}).forEach((row) => {
-    const rDate = String(row.Date ?? row.date ?? "").slice(0, 10);
+    const rDate = normalizeDateISO(row["Exam Date"] ?? row.Date ?? row.date ?? "");
     const rShift = normShift(row.Shift ?? row.shift ?? "Morning");
     const code = normCode(row["Paper Code"] ?? row.paperCode ?? row.code ?? "");
     if (rDate === isoDate && rShift === shiftNorm && code) {
@@ -77,7 +111,8 @@ export async function loadExamDayStudents(date, shift) {
 }
 
 export async function loadEffectiveRoomsForFrame(date, shift) {
-  const rooms = await getEffectiveRoomsForShift(date, shift);
+  const isoDate = normalizeDateISO(date);
+  const rooms = await getEffectiveRoomsForShift(isoDate, shift);
   return rooms.map((r) => ({
     name: r.roomName,
     capacity: r.capacity || r.rows.reduce((a, b) => a + b, 0),
@@ -87,23 +122,65 @@ export async function loadEffectiveRoomsForFrame(date, shift) {
 }
 
 export function subscribeSeatingFrame(date, shift, callback) {
-  return subscribeCenterSection(`seatingPlans/${frameKey(date, shift)}`, (data) => {
-    const records = Array.isArray(data?.records)
-      ? data.records
-      : data && typeof data === "object"
-      ? Object.values(data.records || {})
-      : [];
-    callback({
-      records,
-      roomCopiesMap: data?.roomCopiesMap || {},
-      updatedAt: data?.updatedAt || ""
-    });
+  const isoDate = normalizeDateISO(date);
+  const shiftNorm = normShift(shift);
+  const key = frameKey(isoDate, shiftNorm);
+
+  let frameData = null;
+  let rootData = null;
+
+  const emit = () => {
+    let records = [];
+    let roomCopiesMap = {};
+    let updatedAt = "";
+
+    if (frameData) {
+      records = Array.isArray(frameData.records)
+        ? frameData.records
+        : Object.values(frameData.records || {});
+      roomCopiesMap = frameData.roomCopiesMap || {};
+      updatedAt = frameData.updatedAt || "";
+    }
+
+    if (!records.length && rootData && typeof rootData === "object") {
+      const flat = [];
+      Object.values(rootData).forEach((entry) => {
+        if (!entry || typeof entry !== "object") return;
+        if (Array.isArray(entry.records)) return;
+        const rDate = normalizeDateISO(entry.Date ?? entry.date ?? "");
+        const rShift = normShift(entry.Shift ?? entry.shift ?? "Morning");
+        if (rDate === isoDate && rShift === shiftNorm) {
+          const mapped = mapFlatSeatingRow(entry);
+          if (mapped) flat.push(mapped);
+        }
+      });
+      if (flat.length) records = flat;
+    }
+
+    callback({ records, roomCopiesMap, updatedAt });
+  };
+
+  const unsubFrame = subscribeCenterSection(`seatingPlans/${key}`, (data) => {
+    frameData = data || null;
+    emit();
   });
+
+  const unsubRoot = subscribeCenterSection("seatingPlans", (data) => {
+    rootData = data || null;
+    emit();
+  });
+
+  return () => {
+    unsubFrame?.();
+    unsubRoot?.();
+  };
 }
 
 export async function saveSeatingFrame(date, shift, records, roomCopiesMap = {}, username = "") {
   const centreCode = await getMyCentreCode();
-  const key = frameKey(date, shift);
+  const isoDate = normalizeDateISO(date);
+  const shiftNorm = normShift(shift);
+  const key = frameKey(isoDate, shiftNorm);
   const seen = new Set();
   const cleanRecords = [];
 
@@ -131,8 +208,8 @@ export async function saveSeatingFrame(date, shift, records, roomCopiesMap = {},
 
   await set(ref(rtdb, `centers/${centreCode}/seatingPlans/${key}`), {
     username,
-    date: String(date || "").slice(0, 10),
-    shift: normShift(shift),
+    date: isoDate,
+    shift: shiftNorm,
     records: cleanRecords,
     roomCopiesMap: roomCopiesMap || {},
     updatedAt: new Date().toISOString()
@@ -141,5 +218,6 @@ export async function saveSeatingFrame(date, shift, records, roomCopiesMap = {},
 
 export async function clearSeatingFrame(date, shift) {
   const centreCode = await getMyCentreCode();
-  await remove(ref(rtdb, `centers/${centreCode}/seatingPlans/${frameKey(date, shift)}`));
+  const isoDate = normalizeDateISO(date);
+  await remove(ref(rtdb, `centers/${centreCode}/seatingPlans/${frameKey(isoDate, shift)}`));
 }
