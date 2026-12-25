@@ -1,14 +1,16 @@
 import {
-  buildSeatingRoomSummary,
+  normRoomKey,
+  subscribeSeatingSummaryForFrame,
   subscribeDutyShift,
+  subscribeDutyLockState,
   saveDutyAssignment,
   deleteDutyAssignment,
   clearDutyShift,
   listStaffMasterRecords
 } from "../services/duty.service.js";
-import { subscribeSeatingFrame, loadEffectiveRoomsForFrame, normalizeDateISO } from "../services/seating.service.js";
+import { loadEffectiveRoomsForFrame, normalizeDateISO } from "../services/seating.service.js";
 import { subscribeCenterSection } from "../services/center-db.service.js";
-import { subscribeFrameLocks, saveFrameModuleLock, normalizeQpid } from "../services/master-control.service.js";
+import { saveFrameModuleLock } from "../services/master-control.service.js";
 
 function esc(v) {
   return String(v ?? "")
@@ -29,13 +31,6 @@ function normNameKey(n) {
     .replace(/\b(dr\.?|sh\.?|shri|smt\.?|ms\.?|mr\.?|mrs\.?)\b/g, " ")
     .replace(/[^a-z0-9]+/g, " ")
     .trim();
-}
-
-function isLockedFlag(entry) {
-  if (entry === true || entry === 1) return true;
-  if (!entry || typeof entry !== "object") return false;
-  const v = entry.locked ?? entry.isLocked ?? entry.IsLocked;
-  return v === true || v === 1 || String(v).toLowerCase() === "true" || String(v).toLowerCase() === "yes";
 }
 
 function isExcludedFromEc23(role = "") {
@@ -69,18 +64,18 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
   let staffMaster = [];
   let effectiveRooms = [];
   let seatingSummaryByRoom = {};
+  let totalFrameCandidates = 0;
   let dutyRecords = [];
 
   let chiefSupdt = "";
   let centreSupdt = "";
   let deputySupdt = "";
-
   let rowDrafts = {};
 
   let unsubStaff = null;
   let unsubSeating = null;
   let unsubDuty = null;
-  let unsubLocks = null;
+  let unsubLock = null;
   let unsubFrame = null;
   let destroyed = false;
 
@@ -97,7 +92,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       .duty-table th, .duty-table td { vertical-align: middle; }
       .duty-table tr.off-row { opacity: 0.65; background: #f8fafc; }
       .duty-table select { min-width: 155px; }
-      .duty-preview-box { margin-top: 14px; border: 1.5px solid #0f172a; border-radius: 8px; padding: 18px 26px; background: #fff; color: #000; font-family: "Times New Roman", Times, serif; }
+      .duty-preview-box { margin-top: 12px; border: 1.5px solid #0f172a; border-radius: 8px; padding: 20px 28px; background: #fff; color: #000; font-family: "Times New Roman", Times, serif; }
       .duty-preview-box table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 12.5px; }
       .duty-preview-box th, .duty-preview-box td { border: 1px solid #000; padding: 5px 7px; color: #000; background: #fff; }
     </style>
@@ -108,6 +103,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
           <h3 style="margin:0;">Live Center Staff Assignment Chart (Form No. Ec-2(3))</h3>
           <span id="dutyBadge" class="badge badge-base">Loading...</span>
           <span id="dutyLockBadge" class="badge badge-base">Unlocked</span>
+          <span id="dutyTotalCandBadge" class="badge badge-base">Date/Shift Candidates: 0</span>
           <span id="dutyFrameChip" class="badge badge-base">${esc(fmtDate(activeDate))} (${esc(activeShift)})</span>
         </div>
         <div class="row">
@@ -214,32 +210,22 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
 
   function findSeatingRoomMeta(roomName) {
     if (!roomName) return null;
-    const key = String(roomName).trim().toLowerCase();
+    const key = normRoomKey(roomName);
     if (seatingSummaryByRoom[key]) return seatingSummaryByRoom[key];
-    const numOnly = key.replace(/^room[\s_-]*/i, "").trim();
-    const match = Object.values(seatingSummaryByRoom).find((s) => {
-      const sk = String(s.room || "").trim().toLowerCase();
-      return sk === key || sk.replace(/^room[\s_-]*/i, "").trim() === numOnly;
-    });
-    return match || null;
-  }
-
-  function totalStrength() {
-    return Object.values(seatingSummaryByRoom).reduce((acc, r) => acc + (Number(r.seats) || 0), 0);
+    return Object.values(seatingSummaryByRoom).find((s) => normRoomKey(s.room) === key) || null;
   }
 
   function isDeputyAssistantMode() {
-    const tot = totalStrength();
-    return tot > 0 && tot < 30;
+    return totalFrameCandidates > 0 && totalFrameCandidates < 30;
   }
 
   function updateStrengthNote() {
-    const tot = totalStrength();
+    container.querySelector("#dutyTotalCandBadge").textContent = `Date/Shift Candidates: ${totalFrameCandidates}`;
     const noteEl = container.querySelector("#dutyStrengthRuleNote");
-    if (tot > 0 && tot < 30) {
-      noteEl.innerHTML = `<span style="color:#b45309;font-weight:700;">Strength ${tot} &lt; 30: Deputy Supdt. works as Assistant (no Deputy duty).</span>`;
+    if (isDeputyAssistantMode()) {
+      noteEl.innerHTML = `<span style="color:#b45309;font-weight:700;">Strength ${totalFrameCandidates} &lt; 30: Deputy Supdt. works as Assistant.</span>`;
     } else {
-      noteEl.textContent = `Current Frame Strength: ${tot}. Strength < 30 par Deputy Supdt. Assistant ke roop mein kaam karega.`;
+      noteEl.textContent = `Current Frame Strength: ${totalFrameCandidates}. Strength < 30 par Deputy Supdt. Assistant ke roop mein kaam karega.`;
     }
   }
 
@@ -255,7 +241,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       names.map((n) => {
         const meta = findSeatingRoomMeta(n);
         const tag = meta ? ` (${meta.seats})` : "";
-        const sel = n.trim().toLowerCase() === String(selectedRoom || "").trim().toLowerCase() ? "selected" : "";
+        const sel = normRoomKey(n) === normRoomKey(selectedRoom) ? "selected" : "";
         return `<option value="${esc(n)}" ${sel}>${esc(n)}${esc(tag)}</option>`;
       }).join("")
     );
@@ -315,9 +301,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
 
   function getEffectiveRoleForDraft(staffName, draft) {
     const isDeputyPicked = deputySupdt && normNameKey(deputySupdt) === normNameKey(staffName);
-    if (isDeputyPicked) {
-      return isDeputyAssistantMode() ? "Assistant" : "Deputy Superintendent";
-    }
+    if (isDeputyPicked) return isDeputyAssistantMode() ? "Assistant" : "Deputy Superintendent";
     return draft?.role || "Assistant";
   }
 
@@ -334,8 +318,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
         name: deputySupdt,
         designation: deputyAsAssistant ? "Assistant" : "Deputy Superintendent",
         room: dDraft.room || "On Duty",
-        seats: meta?.seats ?? (dDraft.seats || ""),
-        isDeputy: true
+        seats: meta?.seats ?? (dDraft.seats || "")
       });
     }
 
@@ -352,8 +335,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
         name: s.name,
         designation: effRole,
         room: d.room || "On Duty",
-        seats: meta?.seats ?? (d.seats || ""),
-        isDeputy: false
+        seats: meta?.seats ?? (d.seats || "")
       });
     });
 
@@ -392,7 +374,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       <div style="text-align:center;font-size:11px;margin:4px 0 10px;">
         Please prepare three copies (one for AR/DR Conduct, one for Bill, one for Supdt record).
       </div>
-      <table style="margin-bottom:10px;">
+      <table style="margin-bottom:10px;table-layout:fixed;">
         <tr>
           <td style="width:24%;"><b>Examination Centre No.</b></td>
           <td style="width:26%;"><b>${esc(centre)}</b></td>
@@ -406,7 +388,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
           <td><b>${esc(place)}</b></td>
         </tr>
       </table>
-      <table>
+      <table style="table-layout:fixed;">
         <thead>
           <tr>
             <th style="width:70px;text-align:center;">Serial No.</th>
@@ -442,7 +424,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     }
 
     let onShiftCount = 0;
-    const rowsHtml = displayStaff.map((s) => {
+    tbody.innerHTML = displayStaff.map((s) => {
       const key = normNameKey(s.name) || s.name.toLowerCase();
       const draft = rowDrafts[key] || {
         onShift: false,
@@ -481,19 +463,13 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       `;
     }).join("");
 
-    tbody.innerHTML = rowsHtml;
     container.querySelector("#dutyShiftCandBadge").textContent = `Shift Candidates: ${onShiftCount}`;
 
     tbody.querySelectorAll(".duty-onshift").forEach((chk) =>
       chk.addEventListener("change", () => {
-        const name = chk.dataset.staff;
-        const key = normNameKey(name) || name.toLowerCase();
+        const key = normNameKey(chk.dataset.staff) || chk.dataset.staff.toLowerCase();
         const master = staffMaster.find((x) => (normNameKey(x.name) || x.name.toLowerCase()) === key);
-        const cur = rowDrafts[key] || {
-          role: master?.designation || "Assistant",
-          room: "",
-          beneficiaryId: master?.beneficiaryId || ""
-        };
+        const cur = rowDrafts[key] || { role: master?.designation || "Assistant", room: "", beneficiaryId: master?.beneficiaryId || "" };
         rowDrafts[key] = { ...cur, onShift: chk.checked };
         renderTable();
       })
@@ -541,12 +517,13 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     renderTable();
   }
 
-  function syncRoomStrengthIntoDrafts() {
+  container.querySelector("#dutySyncBtn").addEventListener("click", () => {
     let updated = 0;
     Object.values(rowDrafts).forEach((d) => {
       if (!d?.room) return;
       const meta = findSeatingRoomMeta(d.room);
       if (meta) {
+        d.room = meta.room;
         d.rollRange = meta.rollRange || "";
         d.seats = meta.seats || 0;
         d.codes = meta.codes || [];
@@ -555,9 +532,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     });
     renderTable();
     setOk(`Room strength synced (${updated} assigned rooms).`);
-  }
-
-  container.querySelector("#dutySyncBtn").addEventListener("click", syncRoomStrengthIntoDrafts);
+  });
 
   chiefSel.addEventListener("change", () => { chiefSupdt = chiefSel.value; renderOfficialPreview(); });
   centreSel.addEventListener("change", () => { centreSupdt = centreSel.value; renderOfficialPreview(); });
@@ -590,18 +565,19 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
         const key = normNameKey(name) || name.toLowerCase();
         const m = staffMaster.find((x) => (normNameKey(x.name) || x.name.toLowerCase()) === key);
         const d = rowDrafts[key] || {};
+        const meta = findSeatingRoomMeta(d.room);
         await saveDutyAssignment(
           activeDate,
           activeShift,
           {
             id: `top_${role}_${name}`,
             role,
-            room: d.room || "",
+            room: meta?.room || d.room || "",
             staffName: name,
             beneficiaryId: m?.beneficiaryId || "",
-            rollRange: d.rollRange || "",
-            seats: d.seats || 0,
-            codes: d.codes || []
+            rollRange: meta?.rollRange || d.rollRange || "",
+            seats: meta?.seats ?? d.seats ?? 0,
+            codes: meta?.codes || d.codes || []
           },
           username
         );
@@ -624,7 +600,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
           {
             id: d.id || `duty_${s.name}`,
             role: getEffectiveRoleForDraft(s.name, d),
-            room: d.room || "",
+            room: meta?.room || d.room || "",
             staffName: s.name,
             beneficiaryId: s.beneficiaryId || "",
             rollRange: meta?.rollRange || d.rollRange || "",
@@ -662,7 +638,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     w.document.write(`<!DOCTYPE html><html><head><title>${esc(title)}</title><style>
       @page { size: A4 portrait; margin: 12mm 14mm; }
       body { font-family: "Times New Roman", Times, serif; color: #000; margin: 0; padding: 2mm 4mm; }
-      table { width: 100%; border-collapse: collapse; font-size: 12px; }
+      table { width: 100%; border-collapse: collapse; font-size: 12px; table-layout: fixed; }
       th, td { border: 1px solid #000; padding: 6px; text-align: left; }
       .slip { border: 1.5px solid #000; padding: 12px; margin-bottom: 12px; page-break-inside: avoid; }
     </style></head><body>${bodyHtml}<script>setTimeout(()=>window.print(),250)<\/script></body></html>`);
@@ -729,15 +705,17 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
 
     effectiveRooms = await loadEffectiveRoomsForFrame(activeDate, activeShift);
     if (destroyed) return;
-    renderTable();
 
     unsubSeating?.();
     unsubDuty?.();
-    unsubLocks?.();
+    unsubLock?.();
 
-    unsubSeating = subscribeSeatingFrame(activeDate, activeShift, (payload) => {
+    unsubSeating = subscribeSeatingSummaryForFrame(activeDate, activeShift, ({ byRoom, totalCandidates }) => {
       if (destroyed) return;
-      seatingSummaryByRoom = buildSeatingRoomSummary(payload);
+      seatingSummaryByRoom = byRoom || {};
+      totalFrameCandidates = totalCandidates || 0;
+      onCounts?.({ students: totalFrameCandidates });
+      hydrateDraftsFromSavedDuties();
       renderTable();
     });
 
@@ -752,11 +730,13 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       renderTable();
     });
 
-    unsubLocks = subscribeFrameLocks(activeDate, activeShift, (locks) => {
+    unsubLock = subscribeDutyLockState(activeDate, activeShift, (locked) => {
       if (destroyed) return;
-      isLocked = isLockedFlag(locks?.duty);
+      isLocked = Boolean(locked);
       applyLockState();
     });
+
+    renderTable();
   }
 
   unsubStaff = subscribeCenterSection("staff", (raw) => {
@@ -782,7 +762,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     unsubStaff?.();
     unsubSeating?.();
     unsubDuty?.();
-    unsubLocks?.();
+    unsubLock?.();
     unsubFrame?.();
   };
 }
