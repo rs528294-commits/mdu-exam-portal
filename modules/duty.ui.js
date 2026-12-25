@@ -57,7 +57,6 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
   let centreSupdt = "";
   let deputySupdt = "";
 
-  // Local draft map keyed by staff name
   let rowDrafts = {};
 
   let unsubStaff = null;
@@ -80,6 +79,9 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       .duty-table th, .duty-table td { vertical-align: middle; }
       .duty-table tr.off-row { opacity: 0.65; background: #f8fafc; }
       .duty-table select { min-width: 155px; }
+      .duty-preview-box { margin-top: 14px; border: 1.5px solid #0f172a; border-radius: 8px; padding: 18px 22px; background: #fff; color: #000; font-family: "Times New Roman", Times, serif; }
+      .duty-preview-box table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 12.5px; }
+      .duty-preview-box th, .duty-preview-box td { border: 1px solid #000; padding: 5px 7px; color: #000; background: #fff; }
     </style>
 
     <div class="subbox">
@@ -122,13 +124,6 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     <div id="dutyErr" class="err"></div>
     <div id="dutyOk" class="ok"></div>
 
-    <div class="subbox row" style="justify-content:center;">
-      <button type="button" id="dutyPrintChartBtn">Print EC-2(3) Duty Chart</button>
-      <button type="button" id="dutyPrintSlipsBtn" class="secondary">Print Duty Slips</button>
-      <button type="button" id="dutyExcelBtn" class="ghost">Download Excel (.xlsx)</button>
-      <button type="button" id="dutyClearBtn" class="ghost">Clear Frame Duties</button>
-    </div>
-
     <div class="duty-table-wrap">
       <table class="duty-table" style="margin:0;">
         <thead>
@@ -144,6 +139,21 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
         <tbody id="dutyTableBody"></tbody>
       </table>
     </div>
+
+    <div class="subbox row" style="justify-content:center;margin-top:12px;">
+      <button type="button" id="dutyPrintChartBtn">Official Duty Print (EC-2(3))</button>
+      <button type="button" id="dutyPrintSlipsBtn" class="secondary">Print Duty Slips</button>
+      <button type="button" id="dutyExcelBtn" class="ghost">Download Excel (.xlsx)</button>
+      <button type="button" id="dutyClearBtn" class="ghost">Clear Frame Duties</button>
+    </div>
+
+    <div class="subbox" style="margin-top:12px;">
+      <div class="row" style="justify-content:space-between;margin-bottom:6px;">
+        <strong>Official Duty Print Preview</strong>
+        <span class="small" style="color:#64748b;">Live synced with saved/draft duties</span>
+      </div>
+      <div id="dutyPreviewArea" class="duty-preview-box"></div>
+    </div>
   `;
 
   const setErr = (m) => { container.querySelector("#dutyErr").textContent = m || ""; if (m) container.querySelector("#dutyOk").textContent = ""; };
@@ -157,6 +167,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
   try { placeEl.value = localStorage.getItem(placeKey()) || "Sampla"; } catch (_) {}
   placeEl.addEventListener("input", () => {
     try { localStorage.setItem(placeKey(), placeEl.value.trim() || "Sampla"); } catch (_) {}
+    renderOfficialPreview();
   });
 
   function totalStrength() {
@@ -240,12 +251,94 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     return draft?.role || "Assistant";
   }
 
+  function buildOfficialChartHtml() {
+    const prof = window.mduPortal?.getProfile() || {};
+    const college = prof.collegeName || "GOVT. COLLEGE SAMPLA";
+    const centre = prof.centreCode || "819";
+    const place = placeEl.value.trim() || "Sampla";
+
+    const activeRows = staffMaster
+      .filter((s) => rowDrafts[s.name.toLowerCase()]?.onShift)
+      .map((s) => {
+        const key = s.name.toLowerCase();
+        const d = rowDrafts[key] || {};
+        const effRole = getEffectiveRoleForDraft(s.name, d);
+        const meta = d.room ? seatingSummaryByRoom[d.room.trim().toLowerCase()] : null;
+        return {
+          staffName: s.name,
+          role: effRole,
+          room: d.room || "CENTER",
+          benId: d.beneficiaryId || s.beneficiaryId || "-",
+          seats: meta?.seats ?? d.seats ?? 0,
+          rollRange: meta?.rollRange || d.rollRange || "-"
+        };
+      })
+      .filter((r) => {
+        const rl = r.role.toLowerCase();
+        return !rl.includes("chief superintendent") && !rl.includes("centre superintendent") && !rl.includes("center superintendent");
+      });
+
+    const rowsHtml = activeRows.length
+      ? activeRows.map((r, i) => `
+          <tr>
+            <td style="text-align:center;">${i + 1}</td>
+            <td><b>${esc(r.staffName)}</b></td>
+            <td>${esc(r.role)}</td>
+            <td style="text-align:center;">${esc(r.room)}</td>
+            <td style="text-align:center;">${esc(r.benId)}</td>
+            <td style="text-align:center;">${esc(r.seats)}</td>
+            <td>${esc(r.rollRange)}</td>
+          </tr>
+        `).join("")
+      : `<tr><td colspan="7" style="text-align:center;color:#64748b;">No shift staff assigned for ${esc(fmtDate(activeDate))} (${esc(activeShift)}).</td></tr>`;
+
+    return `
+      <div style="text-align:center;font-weight:bold;font-size:17px;">MAHARSHI DAYANAND UNIVERSITY ROHTAK</div>
+      <div style="text-align:center;font-weight:bold;font-size:13px;text-decoration:underline;margin:3px 0;">
+        STAFF DUTY CHART (FORM NO. EC-2(3))
+      </div>
+      <div style="display:flex;justify-content:space-between;font-size:12.5px;margin:6px 0;">
+        <span><b>Centre:</b> ${esc(college)} (${esc(centre)})</span>
+        <span><b>Station:</b> ${esc(place)}</span>
+        <span><b>Dated:</b> ${esc(fmtDate(activeDate))} (${esc(activeShift)})</span>
+      </div>
+      <div style="font-size:12.5px;margin-bottom:6px;">
+        <b>Chief Supdt.:</b> ${esc(chiefSupdt || "-")} &nbsp;|&nbsp;
+        <b>Centre Supdt.:</b> ${esc(centreSupdt || "-")} &nbsp;|&nbsp;
+        <b>Deputy Supdt.:</b> ${esc(deputySupdt || "-")}
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th style="width:45px;text-align:center;">Sr.</th>
+            <th>Staff Name</th>
+            <th>Effective Duty Role</th>
+            <th style="width:95px;text-align:center;">Room</th>
+            <th style="width:110px;text-align:center;">Ben ID</th>
+            <th style="width:70px;text-align:center;">Seats</th>
+            <th>Roll Range</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+      <div style="display:flex;justify-content:space-between;margin-top:34px;font-size:12.5px;font-weight:bold;">
+        <span>Clerk / Dealing Hand</span>
+        <span>Centre Superintendent</span>
+      </div>
+    `;
+  }
+
+  function renderOfficialPreview() {
+    container.querySelector("#dutyPreviewArea").innerHTML = buildOfficialChartHtml();
+  }
+
   function renderTable() {
     const tbody = container.querySelector("#dutyTableBody");
     updateStrengthNote();
 
     if (!staffMaster.length) {
       tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:#64748b;">Staff Master mein koi record nahi hai.</td></tr>`;
+      renderOfficialPreview();
       return;
     }
 
@@ -311,6 +404,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       sel.addEventListener("change", () => {
         const key = sel.dataset.staff.toLowerCase();
         rowDrafts[key] = { ...(rowDrafts[key] || { onShift: true }), role: sel.value };
+        renderOfficialPreview();
       })
     );
 
@@ -329,6 +423,8 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
         renderTable();
       })
     );
+
+    renderOfficialPreview();
   }
 
   function applyLockState() {
@@ -361,8 +457,8 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
 
   container.querySelector("#dutySyncBtn").addEventListener("click", syncRoomStrengthIntoDrafts);
 
-  chiefSel.addEventListener("change", () => { chiefSupdt = chiefSel.value; });
-  centreSel.addEventListener("change", () => { centreSupdt = centreSel.value; });
+  chiefSel.addEventListener("change", () => { chiefSupdt = chiefSel.value; renderOfficialPreview(); });
+  centreSel.addEventListener("change", () => { centreSupdt = centreSel.value; renderOfficialPreview(); });
   deputySel.addEventListener("change", () => { deputySupdt = deputySel.value; renderTable(); });
 
   container.querySelector("#dutySaveRosterBtn").addEventListener("click", async () => {
@@ -452,7 +548,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     const w = window.open("", "_blank");
     w.document.write(`<!DOCTYPE html><html><head><title>${esc(title)}</title><style>
       @page { size: A4 portrait; margin: 10mm; }
-      body { font-family: Arial, sans-serif; color: #000; margin: 0; }
+      body { font-family: "Times New Roman", Times, serif; color: #000; margin: 0; }
       table { width: 100%; border-collapse: collapse; font-size: 12px; }
       th, td { border: 1px solid #000; padding: 6px; text-align: left; }
       .slip { border: 1.5px solid #000; padding: 12px; margin-bottom: 12px; page-break-inside: avoid; }
@@ -461,35 +557,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
   }
 
   container.querySelector("#dutyPrintChartBtn").addEventListener("click", () => {
-    const prof = window.mduPortal?.getProfile() || {};
-    const printable = dutyRecords.filter((r) => {
-      const rl = String(r.role || "").toLowerCase();
-      return !rl.includes("chief superintendent") && !rl.includes("centre superintendent") && !rl.includes("center superintendent");
-    });
-    const rows = printable.map((r, i) => `
-      <tr>
-        <td>${i + 1}</td>
-        <td>${esc(r.staffName)}</td>
-        <td>${esc(r.role)}</td>
-        <td>${esc(r.room || "CENTER")}</td>
-        <td>${esc(r.beneficiaryId || "-")}</td>
-        <td>${esc(r.seats || 0)}</td>
-        <td>${esc(r.rollRange || "-")}</td>
-        <td>${esc((r.codes || []).join(", ") || "-")}</td>
-      </tr>
-    `).join("");
-
-    openPrint(
-      "Form No. EC-2(3) Duty Chart",
-      `<h3 style="text-align:center;margin:0 0 4px;">${esc(prof.collegeName || "GOVT. COLLEGE SAMPLA")} (${esc(prof.centreCode || "819")})</h3>
-       <div style="text-align:center;margin-bottom:8px;"><b>Form No. EC-2(3)</b> — ${esc(fmtDate(activeDate))} (${esc(activeShift)}) | Place: ${esc(placeEl.value || "Sampla")}</div>
-       <div style="margin-bottom:8px;font-size:12px;">
-         <b>Chief Supdt.:</b> ${esc(chiefSupdt || "-")} &nbsp;|&nbsp;
-         <b>Centre Supdt.:</b> ${esc(centreSupdt || "-")} &nbsp;|&nbsp;
-         <b>Deputy Supdt.:</b> ${esc(deputySupdt || "-")}
-       </div>
-       <table><thead><tr><th>#</th><th>Staff Name</th><th>Effective Role</th><th>Room</th><th>Ben ID</th><th>Seats</th><th>Roll Range</th><th>QPIDs</th></tr></thead><tbody>${rows}</tbody></table>`
-    );
+    openPrint("Form No. EC-2(3) Duty Chart", buildOfficialChartHtml());
   });
 
   container.querySelector("#dutyPrintSlipsBtn").addEventListener("click", () => {
@@ -532,6 +600,11 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
 
   async function bindFrame() {
     container.querySelector("#dutyFrameChip").textContent = `${fmtDate(activeDate)} (${activeShift})`;
+    rowDrafts = {};
+    chiefSupdt = "";
+    centreSupdt = "";
+    deputySupdt = "";
+
     effectiveRooms = await loadEffectiveRoomsForFrame(activeDate, activeShift);
     if (destroyed) return;
     renderTable();
