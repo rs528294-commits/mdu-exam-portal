@@ -108,6 +108,7 @@
     import { mountMasterControl } from "./modules/master-control.ui.js";
     import { mountSeatingStudio } from "./modules/seating.ui.js";
     import { mountMemoBoard } from "./modules/memo.ui.js";
+    import { mountDutyBoard } from "./modules/duty.ui.js";
 
     const loginCard = document.getElementById("loginCard");
     const appShell = document.getElementById("appShell");
@@ -168,9 +169,14 @@
           frame,
           onCounts: (c) => window.mduPortal.setCounts(c)
         });
+      } else if (view === "duty") {
+        unmountActive = mountDutyBoard(viewContainer, {
+          username: activeProfile.username || "",
+          frame,
+          onCounts: (c) => window.mduPortal.setCounts(c)
+        });
       } else {
         const titles = {
-          duty: "📋 4. Staff Duty Board",
           billing: "💰 5. 3-Category Billing",
           strength: "📊 6. Consolidated Strength",
           answersheet: "📄 7. Answer Sheet Record",
