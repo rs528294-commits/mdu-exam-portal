@@ -18,7 +18,10 @@ import {
   saveFrameModuleLock,
   subscribeFrameCodeLocks,
   saveFrameCodeLock,
-  getStudentsPreview
+  uploadCentreStatementRows,
+  syncMasterWorkbookData,
+  getStudentsPage,
+  normalizeQpid
 } from "../services/master-control.service.js";
 import { getMyCentreCode, saveCenterRecord } from "../services/center-db.service.js";
 import { rtdb } from "../config/firebase-config.js";
@@ -49,13 +52,9 @@ function normalizeDateParts(raw) {
   }
   const s = String(raw).trim();
   const isoMatch = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (isoMatch) {
-    return { iso: `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`, display: `${isoMatch[3]}-${isoMatch[2]}-${isoMatch[1]}` };
-  }
+  if (isoMatch) return { iso: `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`, display: `${isoMatch[3]}-${isoMatch[2]}-${isoMatch[1]}` };
   const dmyMatch = s.match(/^(\d{2})[-\/](\d{2})[-\/](\d{4})/);
-  if (dmyMatch) {
-    return { iso: `${dmyMatch[3]}-${dmyMatch[2]}-${dmyMatch[1]}`, display: `${dmyMatch[1]}-${dmyMatch[2]}-${dmyMatch[3]}` };
-  }
+  if (dmyMatch) return { iso: `${dmyMatch[3]}-${dmyMatch[2]}-${dmyMatch[1]}`, display: `${dmyMatch[1]}-${dmyMatch[2]}-${dmyMatch[3]}` };
   const parsed = new Date(s);
   if (!Number.isNaN(parsed.getTime())) {
     const iso = parsed.toISOString().slice(0, 10);
@@ -97,6 +96,10 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
   let frameLocks = {};
   let codeLocks = {};
 
+  let stPage = 1;
+  let stPageSize = "50";
+  let stQuery = "";
+
   let unsubRooms = null;
   let unsubOverrides = null;
   let unsubStaff = null;
@@ -105,6 +108,25 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
   let unsubCodeLocks = null;
 
   container.innerHTML = `
+    <div class="subbox">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+        <strong>Master File &amp; Centre Statement Hub</strong>
+        <button type="button" id="mcDlTemplateBtn" class="ghost">Download Master Format (.xlsx)</button>
+      </div>
+      <div class="row" style="margin-bottom:8px;">
+        <input type="file" id="mcMasterFile" accept=".xlsx,.xls" />
+        <button type="button" id="mcSyncMasterBtn">Sync Master File</button>
+        <span id="mcMasterStatus" class="small ok"></span>
+      </div>
+      <div class="row">
+        <label class="small fw-bold">Centre Statement Upload (.xlsx):
+          <input type="file" id="mcStmtFile" accept=".xlsx,.xls" />
+        </label>
+        <button type="button" id="mcUploadStmtBtn" class="secondary">Upload Centre Statement</button>
+        <span id="mcStmtStatus" class="small ok"></span>
+      </div>
+    </div>
+
     <div class="subtabs">
       <button type="button" class="subtab active" data-sub="rooms">Rooms & Shift Layout</button>
       <button type="button" class="subtab" data-sub="staff">Staff & Ben ID</button>
@@ -126,7 +148,6 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
           <button type="button" id="mcResetOvBtn" class="warn">Reset Shift Override</button>
         </div>
       </div>
-
       <form id="mcRoomForm" class="subbox">
         <input id="mcRoomId" type="hidden" />
         <div class="row" style="margin-bottom:8px;">
@@ -140,7 +161,6 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
         </div>
         <div id="mcRowInputs" class="row"></div>
       </form>
-
       <div id="mcRoomsList"></div>
     </div>
 
@@ -163,7 +183,7 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     <div class="subpane hidden" data-pane="schedule">
       <form id="mcSchForm" class="row" style="margin-bottom:8px;">
         <input id="mcSchId" type="hidden" />
-        <input id="mcSchCode" placeholder="Paper Code / QPID" required style="width:150px;" />
+        <input id="mcSchCode" placeholder="QPID (e.g. 61251 / 61251-A)" required style="width:180px;" />
         <input id="mcSchDate" type="date" value="${esc(activeDate)}" required />
         <select id="mcSchShift">
           <option value="Morning">Morning</option>
@@ -184,7 +204,7 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
         <div id="mcModLocks" class="row"></div>
       </div>
       <form id="mcCodeLockForm" class="row" style="margin-bottom:8px;">
-        <input id="mcLockCode" placeholder="Paper Code" required style="width:140px;" />
+        <input id="mcLockCode" placeholder="QPID (e.g. 61251-A)" required style="width:170px;" />
         <select id="mcLockVal">
           <option value="1">Lock</option>
           <option value="0">Unlock</option>
@@ -196,7 +216,27 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
 
     <!-- STUDENTS -->
     <div class="subpane hidden" data-pane="students">
-      <div id="mcStudentsBox"><small>Open tab to load preview...</small></div>
+      <div class="subbox row" style="justify-content:space-between;">
+        <div class="row">
+          <input id="stSearchInput" placeholder="Search Roll No / QPID / Name / Course" style="min-width:240px;" />
+          <label class="small fw-bold">Per Page:
+            <select id="stPageSizeSelect">
+              <option value="30">30</option>
+              <option value="50" selected>50</option>
+              <option value="100">100</option>
+              <option value="250">250</option>
+              <option value="500">500</option>
+              <option value="ALL">All</option>
+            </select>
+          </label>
+        </div>
+        <div class="row">
+          <button type="button" class="ghost" id="stPrevBtn">◀ Prev</button>
+          <span id="stPageInfo" class="small fw-bold">Page 1 / 1</span>
+          <button type="button" class="ghost" id="stNextBtn">Next ▶</button>
+        </div>
+      </div>
+      <div id="mcStudentsBox"><small>Open tab to load students...</small></div>
     </div>
   `;
 
@@ -206,57 +246,128 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
   const showErr = (e) => { errEl.textContent = e?.message || String(e); msgEl.textContent = ""; };
 
   function pushCounts() {
-    onCounts?.({
-      rooms: masterRooms.length,
-      staff: staffList.length,
-      schedule: schList.length
-    });
+    onCounts?.({ rooms: masterRooms.length, staff: staffList.length, schedule: schList.length });
   }
 
+  // Master Template Download
+  container.querySelector("#mcDlTemplateBtn").addEventListener("click", () => {
+    if (typeof XLSX === "undefined") return showErr("SheetJS (XLSX) library load nahi hui.");
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["Roll No", "Student Name", "Course", "Semester", "Paper Code", "Subject Name", "Type"]]), "Students");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["Name", "Designation", "Beneficiary ID"]]), "Staff");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["Room Name", "Capacity"]]), "Rooms");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["Paper Code", "Exam Date", "Shift"]]), "Schedule");
+    XLSX.writeFile(wb, "MDU_Master_Format.xlsx");
+  });
+
+  // Sync Master File
+  container.querySelector("#mcSyncMasterBtn").addEventListener("click", () => {
+    const file = container.querySelector("#mcMasterFile").files[0];
+    if (!file) return showErr("Pehle Master Excel file chunein.");
+    if (typeof XLSX === "undefined") return showErr("SheetJS (XLSX) library load nahi hui.");
+    const statusEl = container.querySelector("#mcMasterStatus");
+    statusEl.textContent = "Syncing...";
+    const reader = new FileReader();
+    reader.onload = async (ev) => {
+      try {
+        const wb = XLSX.read(new Uint8Array(ev.target.result), { type: "array" });
+        const payload = {
+          students: wb.Sheets.Students ? XLSX.utils.sheet_to_json(wb.Sheets.Students) : [],
+          staff: wb.Sheets.Staff ? XLSX.utils.sheet_to_json(wb.Sheets.Staff) : [],
+          rooms: wb.Sheets.Rooms ? XLSX.utils.sheet_to_json(wb.Sheets.Rooms) : [],
+          schedule: wb.Sheets.Schedule ? XLSX.utils.sheet_to_json(wb.Sheets.Schedule) : []
+        };
+        const res = await syncMasterWorkbookData(payload, username);
+        statusEl.textContent = `Synced: Students +${res.studentsAdded}, Staff ${res.staffSaved}, Rooms ${res.roomsSaved}, Schedule ${res.scheduleSaved}`;
+        container.querySelector("#mcMasterFile").value = "";
+        await loadStudentsTable();
+      } catch (e) { statusEl.textContent = ""; showErr(e); }
+    };
+    reader.readAsArrayBuffer(file);
+  });
+
+  // Centre Statement Upload
+  container.querySelector("#mcUploadStmtBtn").addEventListener("click", () => {
+    const file = container.querySelector("#mcStmtFile").files[0];
+    if (!file) return showErr("Pehle Centre Statement (.xlsx) file chunein.");
+    if (typeof XLSX === "undefined") return showErr("SheetJS (XLSX) library load nahi hui.");
+    const statusEl = container.querySelector("#mcStmtStatus");
+    statusEl.textContent = "Uploading...";
+    const reader = new FileReader();
+    reader.onload = async (ev) => {
+      try {
+        const wb = XLSX.read(new Uint8Array(ev.target.result), { type: "array" });
+        const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]);
+        const res = await uploadCentreStatementRows(rows, username);
+        statusEl.textContent = `Added ${res.added} unique records (Total: ${res.totalAfter})`;
+        container.querySelector("#mcStmtFile").value = "";
+        await loadStudentsTable();
+      } catch (e) { statusEl.textContent = ""; showErr(e); }
+    };
+    reader.readAsArrayBuffer(file);
+  });
+
+  // Students pagination loader
+  async function loadStudentsTable() {
+    try {
+      const data = await getStudentsPage({ page: stPage, pageSize: stPageSize, query: stQuery });
+      stPage = data.page;
+      onCounts?.({ students: data.totalAll });
+      container.querySelector("#stPageInfo").textContent =
+        `Page ${data.page} / ${data.totalPages} (${data.startIndex}-${data.endIndex} of ${data.totalFiltered})`;
+      container.querySelector("#stPrevBtn").disabled = data.page <= 1;
+      container.querySelector("#stNextBtn").disabled = data.page >= data.totalPages;
+
+      const box = container.querySelector("#mcStudentsBox");
+      if (!data.rows.length) { box.innerHTML = "<small>No matching students.</small>"; return; }
+      box.innerHTML = `<table><thead><tr><th>Course</th><th>QPID / Paper Code</th><th>Roll No</th><th>Sem</th><th>Student Name</th><th>Subject Name</th></tr></thead><tbody>${
+        data.rows.map((r) => `<tr>
+          <td>${esc(r.course)}</td>
+          <td><b>${esc(r.paperCode)}</b></td>
+          <td>${esc(r.rollNo)}</td>
+          <td>${esc(r.semester)}</td>
+          <td>${esc(r.studentName)}</td>
+          <td>${esc(r.subjectName)}</td>
+        </tr>`).join("")
+      }</tbody></table>`;
+    } catch (e) { showErr(e); }
+  }
+
+  container.querySelector("#stSearchInput").addEventListener("input", (e) => { stQuery = e.target.value; stPage = 1; loadStudentsTable(); });
+  container.querySelector("#stPageSizeSelect").addEventListener("change", (e) => { stPageSize = e.target.value; stPage = 1; loadStudentsTable(); });
+  container.querySelector("#stPrevBtn").addEventListener("click", () => { if (stPage > 1) { stPage--; loadStudentsTable(); } });
+  container.querySelector("#stNextBtn").addEventListener("click", () => { stPage++; loadStudentsTable(); });
+
+  // Row-wise inputs
   const rowsCountEl = container.querySelector("#mcRowsCount");
   const rowInputsEl = container.querySelector("#mcRowInputs");
-
   function renderRowInputs(existing = [7, 7, 7, 7]) {
     const count = Math.max(1, Math.min(12, Number(rowsCountEl.value) || existing.length || 4));
     rowsCountEl.value = count;
     rowInputsEl.innerHTML = Array.from({ length: count }, (_, i) => {
       const val = existing[i] !== undefined ? existing[i] : 7;
-      return `<label class="small fw-bold">R${i + 1}:
-        <input type="number" min="0" class="mc-row-cap" value="${esc(val)}" style="width:68px;" />
-      </label>`;
+      return `<label class="small fw-bold">R${i + 1}: <input type="number" min="0" class="mc-row-cap" value="${esc(val)}" style="width:68px;" /></label>`;
     }).join("");
   }
-
   function readRowInputs() {
     return Array.from(rowInputsEl.querySelectorAll(".mc-row-cap")).map((el) => Math.max(0, Number(el.value) || 0));
   }
-
   rowsCountEl.addEventListener("change", () => renderRowInputs(readRowInputs()));
   renderRowInputs([7, 7, 7, 7]);
 
+  // Subtabs
   container.querySelectorAll(".subtab").forEach((btn) => {
     btn.addEventListener("click", async () => {
       container.querySelectorAll(".subtab").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       const sub = btn.dataset.sub;
       container.querySelectorAll(".subpane").forEach((p) => p.classList.toggle("hidden", p.dataset.pane !== sub));
-      if (sub === "students") {
-        try {
-          const { total, sample } = await getStudentsPreview(30);
-          onCounts?.({ students: total });
-          const box = container.querySelector("#mcStudentsBox");
-          if (!sample.length) { box.innerHTML = "<small>No students.</small>"; return; }
-          const cols = Object.keys(sample[0]).filter((k) => k !== "id").slice(0, 6);
-          box.innerHTML = `<small>Showing ${sample.length} of <b>${total}</b></small>
-            <table><thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead>
-            <tbody>${sample.map((r) => `<tr>${cols.map((c) => `<td>${esc(r[c])}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
-        } catch (e) { showErr(e); }
-      }
+      if (sub === "students") await loadStudentsTable();
     });
   });
 
+  // Rooms
   const ovRoomEl = container.querySelector("#mcOvRoom");
-
   function fillRoom(roomId) {
     const base = masterRooms.find((r) => r.id === roomId);
     if (!base) return;
@@ -268,123 +379,62 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     renderRowInputs(rows);
     ovRoomEl.value = base.id;
   }
-
   function renderRooms() {
     pushCounts();
     const curPick = ovRoomEl.value;
     ovRoomEl.innerHTML = `<option value="">Pick Room for Override</option>` +
       masterRooms.map((r) => `<option value="${esc(r.id)}">${esc(r.roomName)}</option>`).join("");
     if (masterRooms.some((r) => r.id === curPick)) ovRoomEl.value = curPick;
-
     const listEl = container.querySelector("#mcRoomsList");
     if (!masterRooms.length) { listEl.innerHTML = "<small>No rooms configured.</small>"; return; }
-
     listEl.innerHTML = `<table><thead><tr><th>Room</th><th>Base Cap</th><th>Base Rows</th><th>Shift Cap</th><th>Shift Rows</th><th>Status</th><th>Actions</th></tr></thead><tbody>${
       masterRooms.map((b, i) => {
         const ov = shiftOverrides[b.id];
         const er = ov ? normalizeRows(ov.Row ?? ov.rows ?? b.rows) : b.rows;
         const ec = ov ? Number(ov.Capacity ?? ov.capacity ?? rowsCapacity(er)) : b.capacity;
-        return `<tr>
-          <td><b>${esc(b.roomName)}</b></td>
-          <td>${esc(b.capacity)}</td>
-          <td>${esc(JSON.stringify(b.rows))}</td>
-          <td><b>${esc(ec)}</b></td>
-          <td>${esc(JSON.stringify(er))}</td>
-          <td>${ov ? '<span class="badge badge-ov">Override</span>' : '<span class="badge badge-base">Master</span>'}</td>
-          <td>
-            <button type="button" class="ghost" data-move="${i}" data-dir="-1">▲</button>
-            <button type="button" class="ghost" data-move="${i}" data-dir="1">▼</button>
-            <button type="button" class="ghost" data-edit-room="${esc(b.id)}">Edit</button>
-            <button type="button" class="ghost" data-del-room="${esc(b.id)}">Del</button>
-          </td>
-        </tr>`;
+        return `<tr><td><b>${esc(b.roomName)}</b></td><td>${esc(b.capacity)}</td><td>${esc(JSON.stringify(b.rows))}</td><td><b>${esc(ec)}</b></td><td>${esc(JSON.stringify(er))}</td><td>${ov ? '<span class="badge badge-ov">Override</span>' : '<span class="badge badge-base">Master</span>'}</td><td>
+          <button type="button" class="ghost" data-move="${i}" data-dir="-1">▲</button>
+          <button type="button" class="ghost" data-move="${i}" data-dir="1">▼</button>
+          <button type="button" class="ghost" data-edit-room="${esc(b.id)}">Edit</button>
+          <button type="button" class="ghost" data-del-room="${esc(b.id)}">Del</button>
+        </td></tr>`;
       }).join("")
     }</tbody></table>`;
-
-    listEl.querySelectorAll("[data-edit-room]").forEach((btn) =>
-      btn.addEventListener("click", () => fillRoom(btn.dataset.editRoom))
-    );
-    listEl.querySelectorAll("[data-del-room]").forEach((btn) =>
-      btn.addEventListener("click", async () => {
-        if (!confirm("Delete room?")) return;
-        try {
-          const code = await getMyCentreCode();
-          await remove(ref(rtdb, `centers/${code}/rooms/${btn.dataset.delRoom}`));
-          showOk("Room deleted.");
-        } catch (e) { showErr(e); }
-      })
-    );
-    listEl.querySelectorAll("[data-move]").forEach((btn) =>
-      btn.addEventListener("click", async () => {
-        const idx = Number(btn.dataset.move);
-        const dir = Number(btn.dataset.dir);
-        const target = idx + dir;
-        if (target < 0 || target >= masterRooms.length) return;
-        const copy = masterRooms.slice();
-        [copy[idx], copy[target]] = [copy[target], copy[idx]];
-        try {
-          for (let k = 0; k < copy.length; k++) {
-            const r = copy[k];
-            await saveCenterRecord("rooms", r.id, {
-              Username: username,
-              "Room Name": r.roomName,
-              Capacity: r.capacity,
-              Row: JSON.stringify(r.rows),
-              Order: k + 1
-            });
-          }
-          showOk("Room order updated.");
-        } catch (e) { showErr(e); }
-      })
-    );
+    listEl.querySelectorAll("[data-edit-room]").forEach((btn) => btn.addEventListener("click", () => fillRoom(btn.dataset.editRoom)));
+    listEl.querySelectorAll("[data-del-room]").forEach((btn) => btn.addEventListener("click", async () => {
+      if (!confirm("Delete room?")) return;
+      const code = await getMyCentreCode();
+      await remove(ref(rtdb, `centers/${code}/rooms/${btn.dataset.delRoom}`));
+      showOk("Room deleted.");
+    }));
+    listEl.querySelectorAll("[data-move]").forEach((btn) => btn.addEventListener("click", async () => {
+      const idx = Number(btn.dataset.move), target = idx + Number(btn.dataset.dir);
+      if (target < 0 || target >= masterRooms.length) return;
+      const copy = masterRooms.slice();
+      [copy[idx], copy[target]] = [copy[target], copy[idx]];
+      for (let k = 0; k < copy.length; k++) {
+        const r = copy[k];
+        await saveCenterRecord("rooms", r.id, { Username: username, "Room Name": r.roomName, Capacity: r.capacity, Row: JSON.stringify(r.rows), Order: k + 1 });
+      }
+      showOk("Room order updated.");
+    }));
   }
-
   ovRoomEl.addEventListener("change", () => ovRoomEl.value && fillRoom(ovRoomEl.value));
-  container.querySelector("#mcClearRoomBtn").addEventListener("click", () => {
-    container.querySelector("#mcRoomForm").reset();
-    container.querySelector("#mcRoomId").value = "";
-    renderRowInputs([7, 7, 7, 7]);
-  });
+  container.querySelector("#mcClearRoomBtn").addEventListener("click", () => { container.querySelector("#mcRoomForm").reset(); container.querySelector("#mcRoomId").value = ""; renderRowInputs([7, 7, 7, 7]); });
   container.querySelector("#mcRoomForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const rows = readRowInputs();
-    const cap = rowsCapacity(rows);
-    try {
-      await saveMasterRoom({
-        id: container.querySelector("#mcRoomId").value,
-        roomName: container.querySelector("#mcRoomName").value,
-        capacity: cap,
-        rows,
-        username
-      });
-      showOk("Master room saved.");
-    } catch (err) { showErr(err); }
+    try { await saveMasterRoom({ id: container.querySelector("#mcRoomId").value, roomName: container.querySelector("#mcRoomName").value, capacity: rowsCapacity(rows), rows, username }); showOk("Master room saved."); } catch (err) { showErr(err); }
   });
   container.querySelector("#mcSaveShiftBtn").addEventListener("click", async () => {
     const rows = readRowInputs();
-    const cap = rowsCapacity(rows);
-    try {
-      await saveShiftRoomOverride({
-        date: activeDate,
-        shift: activeShift,
-        roomId: container.querySelector("#mcRoomId").value || ovRoomEl.value,
-        capacity: cap,
-        rows,
-        username
-      });
-      showOk(`Override saved for ${activeDate} (${activeShift}).`);
-    } catch (err) { showErr(err); }
+    try { await saveShiftRoomOverride({ date: activeDate, shift: activeShift, roomId: container.querySelector("#mcRoomId").value || ovRoomEl.value, capacity: rowsCapacity(rows), rows, username }); showOk(`Override saved for ${activeDate} (${activeShift}).`); } catch (err) { showErr(err); }
   });
   container.querySelector("#mcResetOvBtn").addEventListener("click", async () => {
-    try {
-      const id = container.querySelector("#mcRoomId").value || ovRoomEl.value;
-      if (!id) throw new Error("Select a room first");
-      await resetShiftRoomOverride(activeDate, activeShift, id);
-      fillRoom(id);
-      showOk("Shift override reset.");
-    } catch (err) { showErr(err); }
+    try { const id = container.querySelector("#mcRoomId").value || ovRoomEl.value; if (!id) throw new Error("Select a room first"); await resetShiftRoomOverride(activeDate, activeShift, id); fillRoom(id); showOk("Shift override reset."); } catch (err) { showErr(err); }
   });
 
+  // Staff
   function renderStaff() {
     pushCounts();
     const listEl = container.querySelector("#mcStaffList");
@@ -392,123 +442,58 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     listEl.innerHTML = `<table><thead><tr><th>Name</th><th>Designation</th><th>Beneficiary ID</th><th>Actions</th></tr></thead><tbody>${
       staffList.map((s) => {
         const ben = s["Beneficiary ID"] ?? s.beneficiaryId ?? "";
-        return `<tr>
-          <td><b>${esc(s.Name ?? s.name)}</b></td>
-          <td>${esc(s.Designation ?? s.designation)}</td>
-          <td>${ben ? `<span class="badge badge-base">${esc(ben)}</span>` : "-"}</td>
-          <td>
-            <button type="button" class="ghost" data-es="${esc(s.id)}">Edit</button>
-            <button type="button" class="ghost" data-ds="${esc(s.id)}">Del</button>
-          </td>
-        </tr>`;
+        return `<tr><td><b>${esc(s.Name ?? s.name)}</b></td><td>${esc(s.Designation ?? s.designation)}</td><td>${ben ? `<span class="badge badge-base">${esc(ben)}</span>` : "-"}</td><td><button type="button" class="ghost" data-es="${esc(s.id)}">Edit</button> <button type="button" class="ghost" data-ds="${esc(s.id)}">Del</button></td></tr>`;
       }).join("")
     }</tbody></table>`;
-
-    listEl.querySelectorAll("[data-es]").forEach((btn) =>
-      btn.addEventListener("click", () => {
-        const s = staffList.find((x) => x.id === btn.dataset.es);
-        if (!s) return;
-        container.querySelector("#mcStaffId").value = s.id;
-        container.querySelector("#mcStaffName").value = s.Name ?? s.name ?? "";
-        container.querySelector("#mcStaffDesig").value = s.Designation ?? s.designation ?? "Asstt.";
-        container.querySelector("#mcStaffBen").value = s["Beneficiary ID"] ?? s.beneficiaryId ?? "";
-        container.querySelector("#mcStaffSubmitBtn").textContent = "Update Staff";
-      })
-    );
-    listEl.querySelectorAll("[data-ds]").forEach((btn) =>
-      btn.addEventListener("click", async () => {
-        if (!confirm("Delete staff?")) return;
-        try { await deleteStaff(btn.dataset.ds); showOk("Staff deleted."); } catch (e) { showErr(e); }
-      })
-    );
+    listEl.querySelectorAll("[data-es]").forEach((btn) => btn.addEventListener("click", () => {
+      const s = staffList.find((x) => x.id === btn.dataset.es);
+      if (!s) return;
+      container.querySelector("#mcStaffId").value = s.id;
+      container.querySelector("#mcStaffName").value = s.Name ?? s.name ?? "";
+      container.querySelector("#mcStaffDesig").value = s.Designation ?? s.designation ?? "Asstt.";
+      container.querySelector("#mcStaffBen").value = s["Beneficiary ID"] ?? s.beneficiaryId ?? "";
+      container.querySelector("#mcStaffSubmitBtn").textContent = "Update Staff";
+    }));
+    listEl.querySelectorAll("[data-ds]").forEach((btn) => btn.addEventListener("click", async () => { if (!confirm("Delete staff?")) return; await deleteStaff(btn.dataset.ds); showOk("Staff deleted."); }));
   }
-  container.querySelector("#mcClearStaffBtn").addEventListener("click", () => {
-    container.querySelector("#mcStaffForm").reset();
-    container.querySelector("#mcStaffId").value = "";
-    container.querySelector("#mcStaffSubmitBtn").textContent = "Add Staff";
-  });
+  container.querySelector("#mcClearStaffBtn").addEventListener("click", () => { container.querySelector("#mcStaffForm").reset(); container.querySelector("#mcStaffId").value = ""; container.querySelector("#mcStaffSubmitBtn").textContent = "Add Staff"; });
   container.querySelector("#mcStaffForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    try {
-      await saveStaff({
-        id: container.querySelector("#mcStaffId").value,
-        name: container.querySelector("#mcStaffName").value,
-        designation: container.querySelector("#mcStaffDesig").value,
-        beneficiaryId: container.querySelector("#mcStaffBen").value,
-        username
-      });
-      container.querySelector("#mcStaffForm").reset();
-      container.querySelector("#mcStaffId").value = "";
-      container.querySelector("#mcStaffSubmitBtn").textContent = "Add Staff";
-      showOk("Staff saved.");
-    } catch (err) { showErr(err); }
+    try { await saveStaff({ id: container.querySelector("#mcStaffId").value, name: container.querySelector("#mcStaffName").value, designation: container.querySelector("#mcStaffDesig").value, beneficiaryId: container.querySelector("#mcStaffBen").value, username }); container.querySelector("#mcStaffForm").reset(); container.querySelector("#mcStaffId").value = ""; container.querySelector("#mcStaffSubmitBtn").textContent = "Add Staff"; showOk("Staff saved."); } catch (err) { showErr(err); }
   });
 
+  // Schedule
   function renderSchedule() {
     pushCounts();
     const el = container.querySelector("#mcSchTable");
     if (!schList.length) { el.innerHTML = "<small>No schedule rows.</small>"; return; }
-    el.innerHTML = `<table><thead><tr><th>Code</th><th>Date</th><th>Shift</th><th>Class</th><th>Subject</th><th>Actions</th></tr></thead><tbody>${
+    el.innerHTML = `<table><thead><tr><th>QPID / Code</th><th>Date</th><th>Shift</th><th>Class</th><th>Subject</th><th>Actions</th></tr></thead><tbody>${
       schList.map((s) => {
-        const rawDate = s["Exam Date"] ?? s.Date ?? s.date ?? s.examDate ?? "";
-        const dt = normalizeDateParts(rawDate);
-        const cls = s.Class ?? s.className ?? s.Course ?? s.course ?? "-";
-        const sub = s.Subject ?? s.subject ?? s["Subject Name"] ?? "-";
-        return `<tr>
-          <td><b>${esc(s["Paper Code"] ?? s.paperCode ?? s.code ?? "")}</b></td>
-          <td>${esc(dt.display)}</td>
-          <td>${esc(s.Shift ?? s.shift ?? "")}</td>
-          <td>${esc(cls)}</td>
-          <td>${esc(sub)}</td>
-          <td>
-            <button type="button" class="ghost" data-esch="${esc(s.id)}">Edit</button>
-            <button type="button" class="ghost" data-dsch="${esc(s.id)}">Del</button>
-          </td>
-        </tr>`;
+        const dt = normalizeDateParts(s["Exam Date"] ?? s.Date ?? s.date ?? s.examDate ?? "");
+        const qpid = normalizeQpid(s["Paper Code"] ?? s.paperCode ?? s.code ?? "");
+        return `<tr><td><b>${esc(qpid)}</b></td><td>${esc(dt.display)}</td><td>${esc(s.Shift ?? s.shift ?? "")}</td><td>${esc(s.Class ?? s.className ?? s.Course ?? s.course ?? "-")}</td><td>${esc(s.Subject ?? s.subject ?? s["Subject Name"] ?? "-")}</td><td><button type="button" class="ghost" data-esch="${esc(s.id)}">Edit</button> <button type="button" class="ghost" data-dsch="${esc(s.id)}">Del</button></td></tr>`;
       }).join("")
     }</tbody></table>`;
-
-    el.querySelectorAll("[data-esch]").forEach((btn) =>
-      btn.addEventListener("click", () => {
-        const s = schList.find((x) => x.id === btn.dataset.esch);
-        if (!s) return;
-        const dt = normalizeDateParts(s["Exam Date"] ?? s.Date ?? s.date ?? s.examDate ?? "");
-        container.querySelector("#mcSchId").value = s.id;
-        container.querySelector("#mcSchCode").value = s["Paper Code"] ?? s.paperCode ?? s.code ?? "";
-        container.querySelector("#mcSchDate").value = dt.iso || activeDate;
-        container.querySelector("#mcSchShift").value = s.Shift ?? s.shift ?? "Morning";
-        container.querySelector("#mcSchClass").value = s.Class ?? s.className ?? s.Course ?? s.course ?? "";
-        container.querySelector("#mcSchSub").value = s.Subject ?? s.subject ?? s["Subject Name"] ?? "";
-      })
-    );
-    el.querySelectorAll("[data-dsch]").forEach((btn) =>
-      btn.addEventListener("click", async () => {
-        try { await deleteScheduleItem(btn.dataset.dsch); showOk("Schedule deleted."); } catch (e) { showErr(e); }
-      })
-    );
+    el.querySelectorAll("[data-esch]").forEach((btn) => btn.addEventListener("click", () => {
+      const s = schList.find((x) => x.id === btn.dataset.esch);
+      if (!s) return;
+      const dt = normalizeDateParts(s["Exam Date"] ?? s.Date ?? s.date ?? s.examDate ?? "");
+      container.querySelector("#mcSchId").value = s.id;
+      container.querySelector("#mcSchCode").value = normalizeQpid(s["Paper Code"] ?? s.paperCode ?? s.code ?? "");
+      container.querySelector("#mcSchDate").value = dt.iso || activeDate;
+      container.querySelector("#mcSchShift").value = s.Shift ?? s.shift ?? "Morning";
+      container.querySelector("#mcSchClass").value = s.Class ?? s.className ?? s.Course ?? s.course ?? "";
+      container.querySelector("#mcSchSub").value = s.Subject ?? s.subject ?? s["Subject Name"] ?? "";
+    }));
+    el.querySelectorAll("[data-dsch]").forEach((btn) => btn.addEventListener("click", async () => { await deleteScheduleItem(btn.dataset.dsch); showOk("Schedule deleted."); }));
   }
-  container.querySelector("#mcClearSchBtn").addEventListener("click", () => {
-    container.querySelector("#mcSchForm").reset();
-    container.querySelector("#mcSchId").value = "";
-  });
+  container.querySelector("#mcClearSchBtn").addEventListener("click", () => { container.querySelector("#mcSchForm").reset(); container.querySelector("#mcSchId").value = ""; });
   container.querySelector("#mcSchForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    try {
-      await saveScheduleItem({
-        id: container.querySelector("#mcSchId").value,
-        paperCode: container.querySelector("#mcSchCode").value,
-        date: container.querySelector("#mcSchDate").value,
-        shift: container.querySelector("#mcSchShift").value,
-        className: container.querySelector("#mcSchClass").value,
-        subject: container.querySelector("#mcSchSub").value,
-        username
-      });
-      container.querySelector("#mcSchForm").reset();
-      container.querySelector("#mcSchId").value = "";
-      showOk("Schedule saved.");
-    } catch (err) { showErr(err); }
+    try { await saveScheduleItem({ id: container.querySelector("#mcSchId").value, paperCode: container.querySelector("#mcSchCode").value, date: container.querySelector("#mcSchDate").value, shift: container.querySelector("#mcSchShift").value, className: container.querySelector("#mcSchClass").value, subject: container.querySelector("#mcSchSub").value, username }); container.querySelector("#mcSchForm").reset(); container.querySelector("#mcSchId").value = ""; showOk("Schedule saved."); } catch (err) { showErr(err); }
   });
 
+  // Locks
   function renderLocks() {
     container.querySelector("#mcLockFrameText").textContent = `${activeDate} (${activeShift})`;
     const modWrap = container.querySelector("#mcModLocks");
@@ -516,46 +501,22 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
       const locked = Boolean(frameLocks?.[k]?.locked);
       return `<button type="button" class="${locked ? "warn" : "secondary"}" data-ml="${esc(k)}" data-mv="${locked ? "0" : "1"}">${locked ? "🔒" : "🔓"} ${esc(lbl)}</button>`;
     }).join("");
-    modWrap.querySelectorAll("[data-ml]").forEach((btn) =>
-      btn.addEventListener("click", async () => {
-        try {
-          await saveFrameModuleLock(activeDate, activeShift, btn.dataset.ml, btn.dataset.mv === "1", username);
-          showOk("Module lock updated.");
-        } catch (e) { showErr(e); }
-      })
-    );
+    modWrap.querySelectorAll("[data-ml]").forEach((btn) => btn.addEventListener("click", async () => { await saveFrameModuleLock(activeDate, activeShift, btn.dataset.ml, btn.dataset.mv === "1", username); showOk("Module lock updated."); }));
 
     const codeWrap = container.querySelector("#mcCodeLocksTable");
     const entries = Object.entries(codeLocks || {});
-    if (!entries.length) { codeWrap.innerHTML = "<small>No paper code locks for this frame.</small>"; return; }
-    codeWrap.innerHTML = `<table><thead><tr><th>Paper Code</th><th>Status</th><th>Action</th></tr></thead><tbody>${
+    if (!entries.length) { codeWrap.innerHTML = "<small>No QPID locks for this frame.</small>"; return; }
+    codeWrap.innerHTML = `<table><thead><tr><th>QPID</th><th>Status</th><th>Action</th></tr></thead><tbody>${
       entries.map(([code, obj]) => {
         const locked = Boolean(obj?.locked);
-        return `<tr><td><b>${esc(code)}</b></td><td>${locked ? "🔒 Locked" : "🔓 Open"}</td><td><button type="button" class="ghost" data-toggle-code="${esc(code)}" data-next="${locked ? "0" : "1"}">${locked ? "Unlock" : "Lock"}</button></td></tr>`;
+        return `<tr><td><b>${esc(normalizeQpid(code))}</b></td><td>${locked ? "🔒 Locked" : "🔓 Open"}</td><td><button type="button" class="ghost" data-toggle-code="${esc(code)}" data-next="${locked ? "0" : "1"}">${locked ? "Unlock" : "Lock"}</button></td></tr>`;
       }).join("")
     }</tbody></table>`;
-    codeWrap.querySelectorAll("[data-toggle-code]").forEach((btn) =>
-      btn.addEventListener("click", async () => {
-        try {
-          await saveFrameCodeLock(activeDate, activeShift, btn.dataset.toggleCode, btn.dataset.next === "1", username);
-          showOk("Paper code lock updated.");
-        } catch (e) { showErr(e); }
-      })
-    );
+    codeWrap.querySelectorAll("[data-toggle-code]").forEach((btn) => btn.addEventListener("click", async () => { await saveFrameCodeLock(activeDate, activeShift, btn.dataset.toggleCode, btn.dataset.next === "1", username); showOk("QPID lock updated."); }));
   }
   container.querySelector("#mcCodeLockForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    try {
-      await saveFrameCodeLock(
-        activeDate,
-        activeShift,
-        container.querySelector("#mcLockCode").value,
-        container.querySelector("#mcLockVal").value === "1",
-        username
-      );
-      container.querySelector("#mcCodeLockForm").reset();
-      showOk("Code lock saved.");
-    } catch (err) { showErr(err); }
+    try { await saveFrameCodeLock(activeDate, activeShift, container.querySelector("#mcLockCode").value, container.querySelector("#mcLockVal").value === "1", username); container.querySelector("#mcCodeLockForm").reset(); showOk("QPID lock saved."); } catch (err) { showErr(err); }
   });
 
   function bindFrameSubscriptions() {
