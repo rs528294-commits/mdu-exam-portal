@@ -102,7 +102,13 @@ export async function deleteStaff(id) {
 /* EXAM SCHEDULE */
 export function subscribeSchedule(cb) {
   return subscribeSection("examSchedule", (list) =>
-    cb(list.sort((a, b) => String(a["Exam Date"] ?? a.Date ?? a.date ?? "").localeCompare(String(b["Exam Date"] ?? b.Date ?? b.date ?? ""))))
+    cb(
+      list.sort((a, b) =>
+        String(a["Exam Date"] ?? a.Date ?? a.date ?? "").localeCompare(
+          String(b["Exam Date"] ?? b.Date ?? b.date ?? "")
+        )
+      )
+    )
   );
 }
 
@@ -186,7 +192,7 @@ export async function uploadCentreStatementRows(rows = [], username = "") {
       "Student Name": String(clean.studentname ?? clean.name ?? "").trim(),
       Course: String(clean.programmename ?? clean.coursename ?? clean.course ?? "").trim(),
       Semester: String(clean.sem ?? clean.semester ?? "").trim(),
-      Subject Name: String(clean.subjectname ?? clean.subject ?? "").trim(),
+      "Subject Name": String(clean.subjectname ?? clean.subject ?? "").trim(),
       Type: String(clean.examtype ?? clean.type ?? "").trim()
     };
     const codes = splitQpidList(clean.qpidlist ?? clean.qpid1 ?? clean.qpid ?? clean.papercode ?? clean.code ?? "");
@@ -238,7 +244,14 @@ export async function uploadCentreStatementRows(rows = [], username = "") {
 }
 
 export async function syncMasterWorkbookData({ students = [], staff = [], rooms = [], schedule = [] }, username = "") {
-  const result = { studentsAdded: 0, studentsFilled: 0, studentsSkipped: 0, staffSaved: 0, roomsSaved: 0, scheduleSaved: 0 };
+  const result = {
+    studentsAdded: 0,
+    studentsFilled: 0,
+    studentsSkipped: 0,
+    staffSaved: 0,
+    roomsSaved: 0,
+    scheduleSaved: 0
+  };
 
   if (students.length) {
     const stRes = await uploadCentreStatementRows(students, username);
