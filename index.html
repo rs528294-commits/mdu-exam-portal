@@ -16,7 +16,12 @@
     .stat { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; }
     .stat b { display: block; font-size: 22px; color: #0f766e; }
     .err { color: #b91c1c; margin-top: 8px; font-size: 13px; }
+    .ok { color: #0f766e; margin-top: 8px; font-size: 13px; }
     .hidden { display: none; }
+    .section { margin-top: 20px; padding-top: 16px; border-top: 1px solid #e2e8f0; }
+    table { width: 100%; border-collapse: collapse; background: #fff; }
+    th, td { padding: 7px 10px; border-bottom: 1px solid #e2e8f0; text-align: left; font-size: 14px; }
+    th { background: #f1f5f9; }
   </style>
 </head>
 <body>
@@ -46,17 +51,76 @@
         <div class="stat"><span id="scheduleCount"><b>0</b></span>Exam Schedule</div>
         <div class="stat"><span id="studentsCount"><b>0</b></span>Students</div>
       </div>
+
+      <div class="section">
+        <h3 style="margin: 0 0 10px;">Rooms Master</h3>
+        <form id="roomForm" class="row" style="margin-bottom: 12px;">
+          <input id="roomName" type="text" placeholder="Room Name (e.g. Room No. 26)" required />
+          <input id="roomCapacity" type="number" min="1" placeholder="Capacity" required style="width: 115px;" />
+          <input id="roomRows" type="text" placeholder="Rows (e.g. [8,8,7,7])" required style="width: 180px;" />
+          <button type="submit">Save Room</button>
+        </form>
+        <div id="roomMsg" class="ok"></div>
+        <div id="roomErr" class="err"></div>
+        <div id="roomsList"><small>Loading rooms...</small></div>
+      </div>
     </div>
   </div>
 
   <script type="module">
     import { loginCenter, logoutCenter, watchAuth } from "./auth/auth.service.js";
     import { loadMastersSummary } from "./services/masters.service.js";
+    import { subscribeRooms, saveRoom } from "./services/rooms.service.js";
 
     const loginCard = document.getElementById("loginCard");
     const appCard = document.getElementById("appCard");
     const loginForm = document.getElementById("loginForm");
     const loginError = document.getElementById("loginError");
+    const roomForm = document.getElementById("roomForm");
+    const roomMsg = document.getElementById("roomMsg");
+    const roomErr = document.getElementById("roomErr");
+    const roomsList = document.getElementById("roomsList");
+
+    let activeUsername = "";
+    let unsubscribeRooms = null;
+
+    function escapeHtml(value) {
+      return String(value ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function renderRooms(rooms) {
+      document.getElementById("roomsCount").innerHTML = `<b>${rooms.length}</b>`;
+      if (!rooms.length) {
+        roomsList.innerHTML = "<small>No rooms found for this centre.</small>";
+        return;
+      }
+      const rowsHtml = rooms
+        .map(
+          (r) => `
+            <tr>
+              <td>${escapeHtml(r.roomName)}</td>
+              <td>${escapeHtml(r.capacity)}</td>
+              <td>${escapeHtml(Array.isArray(r.rows) ? JSON.stringify(r.rows) : r.rows)}</td>
+            </tr>`
+        )
+        .join("");
+
+      roomsList.innerHTML = `
+        <table>
+          <thead>
+            <tr>
+              <th>Room Name</th>
+              <th>Capacity</th>
+              <th>Rows</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>`;
+    }
 
     loginForm.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -71,14 +135,46 @@
       }
     });
 
-    document.getElementById("logoutBtn").addEventListener("click", () => logoutCenter());
+    document.getElementById("logoutBtn").addEventListener("click", () => {
+      if (unsubscribeRooms) {
+        unsubscribeRooms();
+        unsubscribeRooms = null;
+      }
+      logoutCenter();
+    });
+
+    roomForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      roomMsg.textContent = "";
+      roomErr.textContent = "";
+      try {
+        await saveRoom({
+          roomName: document.getElementById("roomName").value,
+          capacity: document.getElementById("roomCapacity").value,
+          rows: document.getElementById("roomRows").value,
+          username: activeUsername
+        });
+        roomForm.reset();
+        roomMsg.textContent = "Room saved to Realtime Database.";
+      } catch (err) {
+        roomErr.textContent = err.message || "Failed to save room";
+      }
+    });
 
     watchAuth(async (profile) => {
+      if (unsubscribeRooms) {
+        unsubscribeRooms();
+        unsubscribeRooms = null;
+      }
+
       if (!profile) {
+        activeUsername = "";
         appCard.classList.add("hidden");
         loginCard.classList.remove("hidden");
         return;
       }
+
+      activeUsername = profile.username || "";
       loginCard.classList.add("hidden");
       appCard.classList.remove("hidden");
 
@@ -91,6 +187,9 @@
       document.getElementById("roomsCount").innerHTML = `<b>${summary.rooms}</b>`;
       document.getElementById("scheduleCount").innerHTML = `<b>${summary.schedule}</b>`;
       document.getElementById("studentsCount").innerHTML = `<b>${summary.students}</b>`;
+
+      roomsList.innerHTML = "<small>Loading rooms...</small>";
+      unsubscribeRooms = subscribeRooms(renderRooms);
     });
   </script>
 </body>
