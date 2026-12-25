@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MDU Exam Portal</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
   <style>
     * { box-sizing: border-box; }
     body { font-family: Arial, sans-serif; margin: 0; background: #f4f6f9; color: #1f2937; }
@@ -105,6 +106,7 @@
     import { loginCenter, logoutCenter, watchAuth } from "./auth/auth.service.js";
     import { loadMastersSummary } from "./services/masters.service.js";
     import { mountMasterControl } from "./modules/master-control.ui.js";
+    import { mountSeatingStudio } from "./modules/seating.ui.js";
 
     const loginCard = document.getElementById("loginCard");
     const appShell = document.getElementById("appShell");
@@ -153,9 +155,14 @@
           onFrameChange: (ctrl) => { activeController = ctrl; },
           onCounts: (c) => window.mduPortal.setCounts(c)
         });
+      } else if (view === "seating") {
+        unmountActive = mountSeatingStudio(viewContainer, {
+          username: activeProfile.username || "",
+          frame,
+          onCounts: (c) => window.mduPortal.setCounts(c)
+        });
       } else {
         const titles = {
-          seating: "🪑 2. Seating Plan Studio",
           memo: "📝 3. Live Memo & Absentee",
           duty: "📋 4. Staff Duty Board",
           billing: "💰 5. 3-Category Billing",
