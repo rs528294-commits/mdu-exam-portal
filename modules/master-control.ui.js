@@ -95,6 +95,7 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
   let schList = [];
   let frameLocks = {};
   let codeLocks = {};
+  let qpidMetaMap = {}; // QPID -> { className, subject } from Students data
 
   let stPage = 1;
   let stPageSize = "50";
@@ -189,8 +190,8 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
           <option value="Morning">Morning</option>
           <option value="Evening">Evening</option>
         </select>
-        <input id="mcSchClass" placeholder="Course / Class" style="width:150px;" />
-        <input id="mcSchSub" placeholder="Subject" style="min-width:180px;" />
+        <input id="mcSchClass" placeholder="Course / Class (Auto)" style="width:165px;" />
+        <input id="mcSchSub" placeholder="Subject (Auto)" style="min-width:190px;" />
         <button type="submit">Save / Update</button>
         <button type="button" id="mcClearSchBtn" class="ghost">Clear</button>
       </form>
@@ -229,6 +230,8 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
               <option value="ALL">All</option>
             </select>
           </label>
+          <button type="button" id="stExportFilteredBtn" class="secondary">Export Filtered (.xlsx)</button>
+          <button type="button" id="stExportAllBtn" class="ghost">Export All (.xlsx)</button>
         </div>
         <div class="row">
           <button type="button" class="ghost" id="stPrevBtn">◀ Prev</button>
@@ -247,6 +250,41 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
 
   function pushCounts() {
     onCounts?.({ rooms: masterRooms.length, staff: staffList.length, schedule: schList.length });
+  }
+
+  // Build QPID -> { className, subject } lookup from Students data
+  async function loadQpidMetaMap() {
+    try {
+      const data = await getStudentsPage({ page: 1, pageSize: "ALL", query: "" });
+      const map = {};
+      data.rows.forEach((r) => {
+        const code = normalizeQpid(r.paperCode);
+        if (!code) return;
+        if (!map[code]) {
+          map[code] = { className: r.course || "", subject: r.subjectName || "" };
+        } else {
+          if (!map[code].className && r.course) map[code].className = r.course;
+          if (!map[code].subject && r.subjectName) map[code].subject = r.subjectName;
+        }
+      });
+      qpidMetaMap = map;
+      onCounts?.({ students: data.totalAll });
+      renderSchedule();
+    } catch (_) {}
+  }
+
+  function exportStudentsExcel(rows, fileLabel) {
+    if (typeof XLSX === "undefined") return showErr("SheetJS (XLSX) library load nahi hui.");
+    if (!rows || !rows.length) return showErr("Export karne ke liye koi student record nahi hai.");
+    const aoa = [
+      ["Course", "QPID / Paper Code", "Roll No", "Semester", "Student Name", "Subject Name", "Type"],
+      ...rows.map((r) => [r.course, r.paperCode, r.rollNo, r.semester, r.studentName, r.subjectName, r.type || ""])
+    ];
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    XLSX.utils.book_append_sheet(wb, ws, "Students");
+    XLSX.writeFile(wb, `Students_${fileLabel}_${activeDate}.xlsx`);
+    showOk(`${rows.length} student records Excel mein export ho gaye.`);
   }
 
   // Master Template Download
@@ -280,6 +318,7 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
         const res = await syncMasterWorkbookData(payload, username);
         statusEl.textContent = `Synced: Students +${res.studentsAdded} (Blanks Filled: ${res.studentsFilled}, Skipped: ${res.studentsSkipped}), Staff ${res.staffSaved}, Rooms ${res.roomsSaved}, Schedule ${res.scheduleSaved}`;
         container.querySelector("#mcMasterFile").value = "";
+        await loadQpidMetaMap();
         await loadStudentsTable();
       } catch (e) { statusEl.textContent = ""; showErr(e); }
     };
@@ -301,13 +340,14 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
         const res = await uploadCentreStatementRows(rows, username);
         statusEl.textContent = `Added ${res.added}, Blanks Filled ${res.filledBlanks}, Skipped ${res.skipped} (Total: ${res.totalAfter})`;
         container.querySelector("#mcStmtFile").value = "";
+        await loadQpidMetaMap();
         await loadStudentsTable();
       } catch (e) { statusEl.textContent = ""; showErr(e); }
     };
     reader.readAsArrayBuffer(file);
   });
 
-  // Students pagination loader
+  // Students pagination + Export
   async function loadStudentsTable() {
     try {
       const data = await getStudentsPage({ page: stPage, pageSize: stPageSize, query: stQuery });
@@ -338,6 +378,20 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
   container.querySelector("#stPageSizeSelect").addEventListener("change", (e) => { stPageSize = e.target.value; stPage = 1; loadStudentsTable(); });
   container.querySelector("#stPrevBtn").addEventListener("click", () => { if (stPage > 1) { stPage--; loadStudentsTable(); } });
   container.querySelector("#stNextBtn").addEventListener("click", () => { stPage++; loadStudentsTable(); });
+
+  container.querySelector("#stExportFilteredBtn").addEventListener("click", async () => {
+    try {
+      const data = await getStudentsPage({ page: 1, pageSize: "ALL", query: stQuery });
+      exportStudentsExcel(data.rows, stQuery.trim() ? "Filtered" : "All");
+    } catch (e) { showErr(e); }
+  });
+
+  container.querySelector("#stExportAllBtn").addEventListener("click", async () => {
+    try {
+      const data = await getStudentsPage({ page: 1, pageSize: "ALL", query: "" });
+      exportStudentsExcel(data.rows, "All");
+    } catch (e) { showErr(e); }
+  });
 
   // Row-wise inputs
   const rowsCountEl = container.querySelector("#mcRowsCount");
@@ -463,7 +517,19 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     try { await saveStaff({ id: container.querySelector("#mcStaffId").value, name: container.querySelector("#mcStaffName").value, designation: container.querySelector("#mcStaffDesig").value, beneficiaryId: container.querySelector("#mcStaffBen").value, username }); container.querySelector("#mcStaffForm").reset(); container.querySelector("#mcStaffId").value = ""; container.querySelector("#mcStaffSubmitBtn").textContent = "Add Staff"; showOk("Staff saved."); } catch (err) { showErr(err); }
   });
 
-  // Schedule
+  // Schedule auto-fill when typing QPID
+  const schCodeEl = container.querySelector("#mcSchCode");
+  const schClassEl = container.querySelector("#mcSchClass");
+  const schSubEl = container.querySelector("#mcSchSub");
+  schCodeEl.addEventListener("input", () => {
+    const meta = qpidMetaMap[normalizeQpid(schCodeEl.value)];
+    if (meta) {
+      if (!schClassEl.value.trim()) schClassEl.value = meta.className || "";
+      if (!schSubEl.value.trim()) schSubEl.value = meta.subject || "";
+    }
+  });
+
+  // Schedule table (auto-fills Class & Subject from Students if blank)
   function renderSchedule() {
     pushCounts();
     const el = container.querySelector("#mcSchTable");
@@ -472,26 +538,46 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
       schList.map((s) => {
         const dt = normalizeDateParts(s["Exam Date"] ?? s.Date ?? s.date ?? s.examDate ?? "");
         const qpid = normalizeQpid(s["Paper Code"] ?? s.paperCode ?? s.code ?? "");
-        return `<tr><td><b>${esc(qpid)}</b></td><td>${esc(dt.display)}</td><td>${esc(s.Shift ?? s.shift ?? "")}</td><td>${esc(s.Class ?? s.className ?? s.Course ?? s.course ?? "-")}</td><td>${esc(s.Subject ?? s.subject ?? s["Subject Name"] ?? "-")}</td><td><button type="button" class="ghost" data-esch="${esc(s.id)}">Edit</button> <button type="button" class="ghost" data-dsch="${esc(s.id)}">Del</button></td></tr>`;
+        const stMeta = qpidMetaMap[qpid] || {};
+        const cls = s.Class || s.className || s.Course || s.course || stMeta.className || "-";
+        const sub = s.Subject || s.subject || s["Subject Name"] || stMeta.subject || "-";
+        return `<tr><td><b>${esc(qpid)}</b></td><td>${esc(dt.display)}</td><td>${esc(s.Shift ?? s.shift ?? "")}</td><td>${esc(cls)}</td><td>${esc(sub)}</td><td><button type="button" class="ghost" data-esch="${esc(s.id)}">Edit</button> <button type="button" class="ghost" data-dsch="${esc(s.id)}">Del</button></td></tr>`;
       }).join("")
     }</tbody></table>`;
     el.querySelectorAll("[data-esch]").forEach((btn) => btn.addEventListener("click", () => {
       const s = schList.find((x) => x.id === btn.dataset.esch);
       if (!s) return;
       const dt = normalizeDateParts(s["Exam Date"] ?? s.Date ?? s.date ?? s.examDate ?? "");
+      const qpid = normalizeQpid(s["Paper Code"] ?? s.paperCode ?? s.code ?? "");
+      const stMeta = qpidMetaMap[qpid] || {};
       container.querySelector("#mcSchId").value = s.id;
-      container.querySelector("#mcSchCode").value = normalizeQpid(s["Paper Code"] ?? s.paperCode ?? s.code ?? "");
+      schCodeEl.value = qpid;
       container.querySelector("#mcSchDate").value = dt.iso || activeDate;
       container.querySelector("#mcSchShift").value = s.Shift ?? s.shift ?? "Morning";
-      container.querySelector("#mcSchClass").value = s.Class ?? s.className ?? s.Course ?? s.course ?? "";
-      container.querySelector("#mcSchSub").value = s.Subject ?? s.subject ?? s["Subject Name"] ?? "";
+      schClassEl.value = s.Class || s.className || s.Course || s.course || stMeta.className || "";
+      schSubEl.value = s.Subject || s.subject || s["Subject Name"] || stMeta.subject || "";
     }));
     el.querySelectorAll("[data-dsch]").forEach((btn) => btn.addEventListener("click", async () => { await deleteScheduleItem(btn.dataset.dsch); showOk("Schedule deleted."); }));
   }
   container.querySelector("#mcClearSchBtn").addEventListener("click", () => { container.querySelector("#mcSchForm").reset(); container.querySelector("#mcSchId").value = ""; });
   container.querySelector("#mcSchForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    try { await saveScheduleItem({ id: container.querySelector("#mcSchId").value, paperCode: container.querySelector("#mcSchCode").value, date: container.querySelector("#mcSchDate").value, shift: container.querySelector("#mcSchShift").value, className: container.querySelector("#mcSchClass").value, subject: container.querySelector("#mcSchSub").value, username }); container.querySelector("#mcSchForm").reset(); container.querySelector("#mcSchId").value = ""; showOk("Schedule saved."); } catch (err) { showErr(err); }
+    const qpid = normalizeQpid(schCodeEl.value);
+    const stMeta = qpidMetaMap[qpid] || {};
+    try {
+      await saveScheduleItem({
+        id: container.querySelector("#mcSchId").value,
+        paperCode: qpid,
+        date: container.querySelector("#mcSchDate").value,
+        shift: container.querySelector("#mcSchShift").value,
+        className: schClassEl.value.trim() || stMeta.className || "",
+        subject: schSubEl.value.trim() || stMeta.subject || "",
+        username
+      });
+      container.querySelector("#mcSchForm").reset();
+      container.querySelector("#mcSchId").value = "";
+      showOk("Schedule saved.");
+    } catch (err) { showErr(err); }
   });
 
   // Locks
@@ -534,6 +620,7 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
   unsubStaff = subscribeStaff((list) => { staffList = list; renderStaff(); });
   unsubSch = subscribeSchedule((list) => { schList = list; renderSchedule(); });
   bindFrameSubscriptions();
+  loadQpidMetaMap();
 
   const api = {
     setFrame(nextDate, nextShift) {
