@@ -30,11 +30,12 @@ function isLockedFlag(entry) {
   return v === true || v === 1 || String(v).toLowerCase() === "true" || String(v).toLowerCase() === "yes";
 }
 
-const DUTY_ROLES = [
-  "Invigilator",
+const EFFECTIVE_ROLES = [
+  "Assistant",
   "Deputy Superintendent",
+  "Centre Superintendent",
+  "Chief Superintendent",
   "Chief Clerk",
-  "Asstt.",
   "Clerk",
   "Daftari",
   "Waterman",
@@ -51,7 +52,13 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
   let effectiveRooms = [];
   let seatingSummaryByRoom = {};
   let dutyRecords = [];
-  let editingId = "";
+
+  let chiefSupdt = "";
+  let centreSupdt = "";
+  let deputySupdt = "";
+
+  // Local draft map keyed by staff name
+  let rowDrafts = {};
 
   let unsubStaff = null;
   let unsubSeating = null;
@@ -60,17 +67,54 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
   let unsubFrame = null;
   let destroyed = false;
 
+  const placeKey = () => `mdu_duty_place_${String(username || "default").toLowerCase()}`;
+
   container.innerHTML = `
+    <style>
+      .duty-top-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 10px; margin-bottom: 10px; }
+      .duty-role-card { background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px; }
+      .duty-role-card select { width: 100%; margin-top: 6px; }
+      .duty-note { font-size: 11px; color: #64748b; margin-top: 5px; line-height: 1.35; }
+      .duty-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+      .duty-table-wrap { max-height: 460px; overflow: auto; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; }
+      .duty-table th, .duty-table td { vertical-align: middle; }
+      .duty-table tr.off-row { opacity: 0.65; background: #f8fafc; }
+      .duty-table select { min-width: 155px; }
+    </style>
+
     <div class="subbox">
-      <div class="row" style="justify-content:space-between;">
+      <div class="duty-toolbar">
         <div class="row">
-          <h3 style="margin:0;">Staff Duty Board</h3>
+          <h3 style="margin:0;">Live Center Staff Assignment Chart (Form No. EC-2(3))</h3>
           <span id="dutyBadge" class="badge badge-base">Loading...</span>
           <span id="dutyFrameChip" class="badge badge-base">${esc(fmtDate(activeDate))} (${esc(activeShift)})</span>
         </div>
         <div class="row">
-          <button type="button" id="dutyLockBtn" class="warn">Lock Duty Board</button>
-          <button type="button" id="dutyClearBtn" class="ghost">Clear Frame Duties</button>
+          <span id="dutyShiftCandBadge" class="badge badge-base">Shift Candidates: 0</span>
+          <button type="button" id="dutySyncBtn" class="ghost">Sync Room Strength</button>
+          <button type="button" id="dutySaveRosterBtn">Save Duty Roster</button>
+          <label class="small fw-bold">Place:
+            <input id="dutyPlace" value="Sampla" style="width:110px;" />
+          </label>
+          <button type="button" id="dutyLockBtn" class="warn">Lock Module</button>
+        </div>
+      </div>
+
+      <div class="duty-top-grid">
+        <div class="duty-role-card">
+          <strong class="small">1. Chief Supdt. / Supdt.-in-Chief (Principal / Acting):</strong>
+          <select id="dutyChiefSelect"></select>
+          <div class="duty-note">Category 1 Bill (₹250) Ec-2(3) print se exclude rahega.</div>
+        </div>
+        <div class="duty-role-card">
+          <strong class="small">2. Centre Superintendent (Regular / Acting):</strong>
+          <select id="dutyCentreSelect"></select>
+          <div class="duty-note">Category 2 Bill (₹250) Ec-2(3) print se exclude rahega.</div>
+        </div>
+        <div class="duty-role-card">
+          <strong class="small">3. Deputy Superintendent (Regular / Acting):</strong>
+          <select id="dutyDeputySelect"></select>
+          <div id="dutyStrengthRuleNote" class="duty-note">Strength check auto-applied on sync.</div>
         </div>
       </div>
     </div>
@@ -78,56 +122,23 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     <div id="dutyErr" class="err"></div>
     <div id="dutyOk" class="ok"></div>
 
-    <form id="dutyForm" class="subbox">
-      <div class="row" style="margin-bottom:8px;">
-        <label class="small fw-bold">Role:
-          <select id="dutyRole">
-            ${DUTY_ROLES.map((r) => `<option value="${esc(r)}">${esc(r)}</option>`).join("")}
-          </select>
-        </label>
-        <label class="small fw-bold">Room No.:
-          <select id="dutyRoom" style="min-width:160px;"></select>
-        </label>
-        <label class="small fw-bold">Staff Member:
-          <select id="dutyStaff" style="min-width:220px;"></select>
-        </label>
-        <label class="small fw-bold">Beneficiary ID:
-          <input id="dutyBenId" placeholder="BEN..." style="width:140px;" />
-        </label>
-      </div>
-      <div class="row">
-        <label class="small fw-bold">Roll Range (Auto from Seating):
-          <input id="dutyRollRange" placeholder="Auto-filled on Room select" style="min-width:220px;" />
-        </label>
-        <label class="small fw-bold">Seats:
-          <input id="dutySeats" type="number" min="0" value="0" style="width:85px;" />
-        </label>
-        <label class="small fw-bold">QPIDs:
-          <input id="dutyCodes" placeholder="Auto-filled" style="min-width:180px;" />
-        </label>
-        <button type="submit" id="dutySubmitBtn">Assign Duty</button>
-        <button type="button" id="dutyCancelEditBtn" class="ghost hidden">Cancel Edit</button>
-      </div>
-    </form>
-
     <div class="subbox row" style="justify-content:center;">
-      <button type="button" id="dutyPrintChartBtn">Print Duty Chart</button>
+      <button type="button" id="dutyPrintChartBtn">Print EC-2(3) Duty Chart</button>
       <button type="button" id="dutyPrintSlipsBtn" class="secondary">Print Duty Slips</button>
       <button type="button" id="dutyExcelBtn" class="ghost">Download Excel (.xlsx)</button>
+      <button type="button" id="dutyClearBtn" class="ghost">Clear Frame Duties</button>
     </div>
 
-    <div style="overflow:auto;border:1px solid #e2e8f0;border-radius:8px;">
-      <table style="margin:0;">
+    <div class="duty-table-wrap">
+      <table class="duty-table" style="margin:0;">
         <thead>
           <tr>
-            <th>Room</th>
-            <th>Role</th>
+            <th style="width:72px;text-align:center;">On Shift?</th>
             <th>Staff Name</th>
-            <th>Beneficiary ID</th>
-            <th>Seats</th>
-            <th>Roll Range</th>
-            <th>QPIDs</th>
-            <th>Actions</th>
+            <th>Master Designation</th>
+            <th>Effective Duty Role</th>
+            <th>Assign Exam Room / Duty Area</th>
+            <th style="width:125px;text-align:center;">Allotted Candidates</th>
           </tr>
         </thead>
         <tbody id="dutyTableBody"></tbody>
@@ -138,120 +149,184 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
   const setErr = (m) => { container.querySelector("#dutyErr").textContent = m || ""; if (m) container.querySelector("#dutyOk").textContent = ""; };
   const setOk = (m) => { container.querySelector("#dutyOk").textContent = m || ""; if (m) container.querySelector("#dutyErr").textContent = ""; };
 
-  const roleEl = container.querySelector("#dutyRole");
-  const roomEl = container.querySelector("#dutyRoom");
-  const staffEl = container.querySelector("#dutyStaff");
-  const benEl = container.querySelector("#dutyBenId");
-  const rangeEl = container.querySelector("#dutyRollRange");
-  const seatsEl = container.querySelector("#dutySeats");
-  const codesEl = container.querySelector("#dutyCodes");
-  const submitBtn = container.querySelector("#dutySubmitBtn");
-  const cancelBtn = container.querySelector("#dutyCancelEditBtn");
+  const placeEl = container.querySelector("#dutyPlace");
+  const chiefSel = container.querySelector("#dutyChiefSelect");
+  const centreSel = container.querySelector("#dutyCentreSelect");
+  const deputySel = container.querySelector("#dutyDeputySelect");
 
-  function syncRoomSeatingDetails(force = false) {
-    const rName = roomEl.value || "";
-    const sum = seatingSummaryByRoom[rName.trim().toLowerCase()];
-    if (!sum) {
-      if (force) {
-        rangeEl.value = "";
-        seatsEl.value = "0";
-        codesEl.value = "";
-      }
-      return;
-    }
-    if (force || !rangeEl.value.trim()) rangeEl.value = sum.rollRange || "";
-    if (force || Number(seatsEl.value) === 0) seatsEl.value = String(sum.seats || 0);
-    if (force || !codesEl.value.trim()) codesEl.value = (sum.codes || []).join(", ");
+  try { placeEl.value = localStorage.getItem(placeKey()) || "Sampla"; } catch (_) {}
+  placeEl.addEventListener("input", () => {
+    try { localStorage.setItem(placeKey(), placeEl.value.trim() || "Sampla"); } catch (_) {}
+  });
+
+  function totalStrength() {
+    return Object.values(seatingSummaryByRoom).reduce((acc, r) => acc + (Number(r.seats) || 0), 0);
   }
 
-  function renderRoomOptions() {
-    const prev = roomEl.value;
+  function updateStrengthNote() {
+    const tot = totalStrength();
+    const noteEl = container.querySelector("#dutyStrengthRuleNote");
+    if (tot > 0 && tot <= 30) {
+      noteEl.innerHTML = `<span style="color:#b45309;font-weight:700;">Strength ${tot} &le; 30: Deputy Supdt. works as Assistant.</span>`;
+    } else {
+      noteEl.textContent = `Current Frame Strength: ${tot}. Strength <= 30 par Deputy Supdt. Assistant maana jayega.`;
+    }
+  }
+
+  function getRoomOptionsHtml(selectedRoom = "") {
     const names = [...new Set([
       ...effectiveRooms.map((r) => r.name),
       ...Object.values(seatingSummaryByRoom).map((s) => s.room)
     ])].filter(Boolean);
 
-    roomEl.innerHTML =
-      `<option value="">Office / Center Duty (No Room)</option>` +
+    return (
+      `<option value="">Select Room / Duty Area</option>` +
       names.map((n) => {
         const meta = seatingSummaryByRoom[n.trim().toLowerCase()];
-        const tag = meta ? ` (${meta.seats} seats)` : "";
-        return `<option value="${esc(n)}">${esc(n)}${esc(tag)}</option>`;
-      }).join("");
-    if (names.includes(prev)) roomEl.value = prev;
-    syncRoomSeatingDetails(false);
+        const tag = meta ? ` (${meta.seats})` : "";
+        const sel = n === selectedRoom ? "selected" : "";
+        return `<option value="${esc(n)}" ${sel}>${esc(n)}${esc(tag)}</option>`;
+      }).join("")
+    );
   }
 
-  function renderStaffOptions() {
-    const prev = staffEl.value;
-    staffEl.innerHTML =
-      `<option value="">Select Staff Member</option>` +
+  function renderTopRoleDropdowns() {
+    const opts = (picked) =>
+      `<option value="">-- Select --</option>` +
       staffMaster.map((s) => {
-        const label = s.designation ? `${s.name} — ${s.designation}` : s.name;
-        return `<option value="${esc(s.name)}" data-ben="${esc(s.beneficiaryId)}">${esc(label)}</option>`;
+        const lbl = s.designation ? `${s.name} (${s.designation})` : s.name;
+        return `<option value="${esc(s.name)}" ${s.name === picked ? "selected" : ""}>${esc(lbl)}</option>`;
       }).join("");
-    if (staffMaster.some((s) => s.name === prev)) staffEl.value = prev;
+
+    chiefSel.innerHTML = opts(chiefSupdt);
+    centreSel.innerHTML = opts(centreSupdt);
+    deputySel.innerHTML = opts(deputySupdt);
   }
 
-  function resetForm() {
-    editingId = "";
-    container.querySelector("#dutyForm").reset();
-    benEl.value = "";
-    rangeEl.value = "";
-    seatsEl.value = "0";
-    codesEl.value = "";
-    submitBtn.textContent = "Assign Duty";
-    cancelBtn.classList.add("hidden");
+  function hydrateDraftsFromSavedDuties() {
+    const nextDrafts = {};
+    chiefSupdt = "";
+    centreSupdt = "";
+    deputySupdt = "";
+
+    dutyRecords.forEach((r) => {
+      const roleLow = String(r.role || "").toLowerCase();
+      if (roleLow.includes("chief superintendent")) chiefSupdt = r.staffName;
+      else if (roleLow.includes("centre superintendent") || roleLow.includes("center superintendent")) centreSupdt = r.staffName;
+      else if (roleLow.includes("deputy superintendent")) deputySupdt = r.staffName;
+
+      if (r.staffName) {
+        nextDrafts[r.staffName.toLowerCase()] = {
+          id: r.id,
+          onShift: true,
+          role: r.role || "Assistant",
+          room: r.room || "",
+          beneficiaryId: r.beneficiaryId || "",
+          rollRange: r.rollRange || "",
+          seats: r.seats || 0,
+          codes: r.codes || []
+        };
+      }
+    });
+
+    rowDrafts = nextDrafts;
+    renderTopRoleDropdowns();
+  }
+
+  function getEffectiveRoleForDraft(staffName, draft) {
+    const tot = totalStrength();
+    const isDeputyPicked = deputySupdt && deputySupdt.toLowerCase() === staffName.toLowerCase();
+    if (tot > 0 && tot <= 30 && isDeputyPicked) return "Assistant";
+    return draft?.role || "Assistant";
   }
 
   function renderTable() {
     const tbody = container.querySelector("#dutyTableBody");
-    if (!dutyRecords.length) {
-      tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;color:#64748b;">No duties assigned for ${esc(fmtDate(activeDate))} (${esc(activeShift)}).</td></tr>`;
+    updateStrengthNote();
+
+    if (!staffMaster.length) {
+      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:#64748b;">Staff Master mein koi record nahi hai.</td></tr>`;
       return;
     }
 
-    tbody.innerHTML = dutyRecords.map((r) => `
-      <tr>
-        <td><b>${esc(r.room || "CENTER")}</b></td>
-        <td>${esc(r.role)}</td>
-        <td><b>${esc(r.staffName)}</b></td>
-        <td>${r.beneficiaryId ? `<span class="badge badge-base">${esc(r.beneficiaryId)}</span>` : "-"}</td>
-        <td>${esc(r.seats || 0)}</td>
-        <td>${esc(r.rollRange || "-")}</td>
-        <td>${esc((r.codes || []).join(", ") || "-")}</td>
-        <td>
-          <button type="button" class="ghost" data-edit="${esc(r.id)}" ${isLocked ? "disabled" : ""}>Edit</button>
-          <button type="button" class="ghost" data-del="${esc(r.id)}" ${isLocked ? "disabled" : ""}>Del</button>
-        </td>
-      </tr>
-    `).join("");
+    let onShiftCount = 0;
+    const rowsHtml = staffMaster.map((s) => {
+      const key = s.name.toLowerCase();
+      const draft = rowDrafts[key] || {
+        onShift: false,
+        role: s.designation || "Assistant",
+        room: "",
+        beneficiaryId: s.beneficiaryId || "",
+        rollRange: "",
+        seats: 0,
+        codes: []
+      };
+      if (draft.onShift) onShiftCount++;
 
-    tbody.querySelectorAll("[data-edit]").forEach((btn) =>
-      btn.addEventListener("click", () => {
-        const rec = dutyRecords.find((x) => x.id === btn.dataset.edit);
-        if (!rec) return;
-        editingId = rec.id;
-        roleEl.value = rec.role || "Invigilator";
-        roomEl.value = rec.room || "";
-        staffEl.value = rec.staffName || "";
-        benEl.value = rec.beneficiaryId || "";
-        rangeEl.value = rec.rollRange || "";
-        seatsEl.value = String(rec.seats || 0);
-        codesEl.value = (rec.codes || []).join(", ");
-        submitBtn.textContent = "Update Duty";
-        cancelBtn.classList.remove("hidden");
+      const effRole = getEffectiveRoleForDraft(s.name, draft);
+      const roomMeta = draft.room ? seatingSummaryByRoom[draft.room.trim().toLowerCase()] : null;
+      const allotted = draft.onShift ? (roomMeta?.seats ?? draft.seats ?? 0) : 0;
+
+      return `
+        <tr class="${draft.onShift ? "" : "off-row"}">
+          <td style="text-align:center;">
+            <input type="checkbox" class="duty-onshift" data-staff="${esc(s.name)}" ${draft.onShift ? "checked" : ""} ${isLocked ? "disabled" : ""} />
+          </td>
+          <td><b>${esc(s.name)}</b></td>
+          <td>${esc(s.designation || "-")}</td>
+          <td>
+            <select class="duty-role-sel" data-staff="${esc(s.name)}" ${isLocked ? "disabled" : ""}>
+              ${EFFECTIVE_ROLES.map((r) => `<option value="${esc(r)}" ${r === effRole ? "selected" : ""}>${esc(r)}</option>`).join("")}
+            </select>
+          </td>
+          <td>
+            <select class="duty-room-sel" data-staff="${esc(s.name)}" ${isLocked ? "disabled" : ""}>
+              ${getRoomOptionsHtml(draft.room)}
+            </select>
+          </td>
+          <td style="text-align:center;"><b>${esc(allotted)}</b></td>
+        </tr>
+      `;
+    }).join("");
+
+    tbody.innerHTML = rowsHtml;
+    container.querySelector("#dutyShiftCandBadge").textContent = `Shift Candidates: ${onShiftCount}`;
+
+    tbody.querySelectorAll(".duty-onshift").forEach((chk) =>
+      chk.addEventListener("change", () => {
+        const name = chk.dataset.staff;
+        const key = name.toLowerCase();
+        const master = staffMaster.find((x) => x.name.toLowerCase() === key);
+        const cur = rowDrafts[key] || {
+          role: master?.designation || "Assistant",
+          room: "",
+          beneficiaryId: master?.beneficiaryId || ""
+        };
+        rowDrafts[key] = { ...cur, onShift: chk.checked };
+        renderTable();
       })
     );
 
-    tbody.querySelectorAll("[data-del]").forEach((btn) =>
-      btn.addEventListener("click", async () => {
-        if (isLocked) return setErr("Duty Board locked hai.");
-        if (!confirm("Duty entry delete karein?")) return;
-        try {
-          await deleteDutyAssignment(activeDate, activeShift, btn.dataset.del);
-          setOk("Duty deleted.");
-        } catch (e) { setErr(e.message); }
+    tbody.querySelectorAll(".duty-role-sel").forEach((sel) =>
+      sel.addEventListener("change", () => {
+        const key = sel.dataset.staff.toLowerCase();
+        rowDrafts[key] = { ...(rowDrafts[key] || { onShift: true }), role: sel.value };
+      })
+    );
+
+    tbody.querySelectorAll(".duty-room-sel").forEach((sel) =>
+      sel.addEventListener("change", () => {
+        const key = sel.dataset.staff.toLowerCase();
+        const room = sel.value;
+        const meta = seatingSummaryByRoom[room.trim().toLowerCase()];
+        rowDrafts[key] = {
+          ...(rowDrafts[key] || { onShift: true, role: "Assistant" }),
+          room,
+          rollRange: meta?.rollRange || "",
+          seats: meta?.seats || 0,
+          codes: meta?.codes || []
+        };
+        renderTable();
       })
     );
   }
@@ -259,59 +334,99 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
   function applyLockState() {
     const lockBtn = container.querySelector("#dutyLockBtn");
     lockBtn.className = isLocked ? "secondary" : "warn";
-    lockBtn.textContent = isLocked ? "Unlock Duty Board" : "Lock Duty Board";
-    submitBtn.disabled = isLocked;
+    lockBtn.textContent = isLocked ? "Unlock Module" : "Lock Module";
+    chiefSel.disabled = isLocked;
+    centreSel.disabled = isLocked;
+    deputySel.disabled = isLocked;
+    container.querySelector("#dutySaveRosterBtn").disabled = isLocked;
     container.querySelector("#dutyClearBtn").disabled = isLocked;
     renderTable();
   }
 
-  roomEl.addEventListener("change", () => syncRoomSeatingDetails(true));
-  staffEl.addEventListener("change", () => {
-    const opt = staffEl.selectedOptions?.[0];
-    const ben = opt?.dataset?.ben || "";
-    if (ben) benEl.value = ben;
-  });
-  cancelBtn.addEventListener("click", resetForm);
+  function syncRoomStrengthIntoDrafts() {
+    let updated = 0;
+    Object.values(rowDrafts).forEach((d) => {
+      if (!d?.room) return;
+      const meta = seatingSummaryByRoom[d.room.trim().toLowerCase()];
+      if (meta) {
+        d.rollRange = meta.rollRange || "";
+        d.seats = meta.seats || 0;
+        d.codes = meta.codes || [];
+        updated++;
+      }
+    });
+    renderTable();
+    setOk(`Room strength synced (${updated} assigned rooms).`);
+  }
 
-  container.querySelector("#dutyForm").addEventListener("submit", async (e) => {
-    e.preventDefault();
+  container.querySelector("#dutySyncBtn").addEventListener("click", syncRoomStrengthIntoDrafts);
+
+  chiefSel.addEventListener("change", () => { chiefSupdt = chiefSel.value; });
+  centreSel.addEventListener("change", () => { centreSupdt = centreSel.value; });
+  deputySel.addEventListener("change", () => { deputySupdt = deputySel.value; renderTable(); });
+
+  container.querySelector("#dutySaveRosterBtn").addEventListener("click", async () => {
     if (isLocked) return setErr("Duty Board locked hai.");
-    const staffName = staffEl.value.trim();
-    const role = roleEl.value.trim();
-    const room = roomEl.value.trim();
-    if (!staffName) return setErr("Staff Member select karein.");
-
-    // Strict same-shift duplicate guard (same staff assigned twice in same shift)
-    const dup = dutyRecords.find(
-      (r) => r.id !== editingId && r.staffName.toLowerCase() === staffName.toLowerCase()
-    );
-    if (dup) {
-      return setErr(`${staffName} ki duty already ${dup.room || "CENTER"} (${dup.role}) mein lagi hai.`);
-    }
-
-    const codes = codesEl.value
-      .split(/[\s,]+/)
-      .map(normalizeQpid)
-      .filter(Boolean);
-
     try {
-      await saveDutyAssignment(
-        activeDate,
-        activeShift,
-        {
-          id: editingId || `${role}_${room || "center"}_${staffName}`,
-          role,
-          room,
-          staffName,
-          beneficiaryId: benEl.value.trim().toUpperCase(),
-          rollRange: rangeEl.value.trim(),
-          seats: Number(seatsEl.value) || 0,
-          codes
-        },
-        username
-      );
-      setOk(editingId ? "Duty updated." : "Duty assigned & saved.");
-      resetForm();
+      const savedNames = new Set();
+      const topRoles = [
+        [chiefSupdt, "Chief Superintendent"],
+        [centreSupdt, "Centre Superintendent"],
+        [deputySupdt, "Deputy Superintendent"]
+      ];
+
+      for (const [name, role] of topRoles) {
+        if (!name) continue;
+        const m = staffMaster.find((x) => x.name === name);
+        const d = rowDrafts[name.toLowerCase()] || {};
+        const effRole = role === "Deputy Superintendent" && totalStrength() > 0 && totalStrength() <= 30
+          ? "Assistant"
+          : role;
+        await saveDutyAssignment(
+          activeDate,
+          activeShift,
+          {
+            id: `top_${role}_${name}`,
+            role: effRole,
+            room: d.room || "",
+            staffName: name,
+            beneficiaryId: m?.beneficiaryId || "",
+            rollRange: d.rollRange || "",
+            seats: d.seats || 0,
+            codes: d.codes || []
+          },
+          username
+        );
+        savedNames.add(name.toLowerCase());
+      }
+
+      for (const s of staffMaster) {
+        const key = s.name.toLowerCase();
+        const d = rowDrafts[key];
+        if (!d?.onShift) {
+          if (d?.id) await deleteDutyAssignment(activeDate, activeShift, d.id);
+          continue;
+        }
+        if (savedNames.has(key)) continue;
+        const meta = d.room ? seatingSummaryByRoom[d.room.trim().toLowerCase()] : null;
+        await saveDutyAssignment(
+          activeDate,
+          activeShift,
+          {
+            id: d.id || `duty_${s.name}`,
+            role: getEffectiveRoleForDraft(s.name, d),
+            room: d.room || "",
+            staffName: s.name,
+            beneficiaryId: s.beneficiaryId || "",
+            rollRange: meta?.rollRange || d.rollRange || "",
+            seats: meta?.seats ?? d.seats ?? 0,
+            codes: meta?.codes || d.codes || []
+          },
+          username
+        );
+      }
+
+      setOk("Duty Roster saved to Firebase RTDB.");
     } catch (err) { setErr(err.message); }
   });
 
@@ -326,12 +441,14 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     if (isLocked) return setErr("Duty Board locked hai.");
     if (!confirm(`Clear all duties for ${fmtDate(activeDate)} (${activeShift})?`)) return;
     await clearDutyShift(activeDate, activeShift);
-    resetForm();
+    rowDrafts = {};
+    chiefSupdt = ""; centreSupdt = ""; deputySupdt = "";
+    renderTopRoleDropdowns();
+    renderTable();
     setOk("Frame duties cleared.");
   });
 
   function openPrint(title, bodyHtml) {
-    if (!dutyRecords.length) return setErr("Print karne ke liye koi duty entry nahi hai.");
     const w = window.open("", "_blank");
     w.document.write(`<!DOCTYPE html><html><head><title>${esc(title)}</title><style>
       @page { size: A4 portrait; margin: 10mm; }
@@ -345,23 +462,33 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
 
   container.querySelector("#dutyPrintChartBtn").addEventListener("click", () => {
     const prof = window.mduPortal?.getProfile() || {};
-    const rows = dutyRecords.map((r, i) => `
+    const printable = dutyRecords.filter((r) => {
+      const rl = String(r.role || "").toLowerCase();
+      return !rl.includes("chief superintendent") && !rl.includes("centre superintendent") && !rl.includes("center superintendent");
+    });
+    const rows = printable.map((r, i) => `
       <tr>
         <td>${i + 1}</td>
-        <td>${esc(r.room || "CENTER")}</td>
-        <td>${esc(r.role)}</td>
         <td>${esc(r.staffName)}</td>
+        <td>${esc(r.role)}</td>
+        <td>${esc(r.room || "CENTER")}</td>
         <td>${esc(r.beneficiaryId || "-")}</td>
         <td>${esc(r.seats || 0)}</td>
         <td>${esc(r.rollRange || "-")}</td>
         <td>${esc((r.codes || []).join(", ") || "-")}</td>
       </tr>
     `).join("");
+
     openPrint(
-      "Staff Duty Chart",
+      "Form No. EC-2(3) Duty Chart",
       `<h3 style="text-align:center;margin:0 0 4px;">${esc(prof.collegeName || "GOVT. COLLEGE SAMPLA")} (${esc(prof.centreCode || "819")})</h3>
-       <div style="text-align:center;margin-bottom:10px;"><b>Staff Duty Chart</b> — ${esc(fmtDate(activeDate))} (${esc(activeShift)})</div>
-       <table><thead><tr><th>#</th><th>Room</th><th>Role</th><th>Staff Name</th><th>Ben ID</th><th>Seats</th><th>Roll Range</th><th>QPIDs</th></tr></thead><tbody>${rows}</tbody></table>`
+       <div style="text-align:center;margin-bottom:8px;"><b>Form No. EC-2(3)</b> — ${esc(fmtDate(activeDate))} (${esc(activeShift)}) | Place: ${esc(placeEl.value || "Sampla")}</div>
+       <div style="margin-bottom:8px;font-size:12px;">
+         <b>Chief Supdt.:</b> ${esc(chiefSupdt || "-")} &nbsp;|&nbsp;
+         <b>Centre Supdt.:</b> ${esc(centreSupdt || "-")} &nbsp;|&nbsp;
+         <b>Deputy Supdt.:</b> ${esc(deputySupdt || "-")}
+       </div>
+       <table><thead><tr><th>#</th><th>Staff Name</th><th>Effective Role</th><th>Room</th><th>Ben ID</th><th>Seats</th><th>Roll Range</th><th>QPIDs</th></tr></thead><tbody>${rows}</tbody></table>`
     );
   });
 
@@ -380,15 +507,18 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
 
   container.querySelector("#dutyExcelBtn").addEventListener("click", () => {
     if (typeof window.XLSX === "undefined") return setErr("SheetJS (XLSX) load nahi hui.");
-    if (!dutyRecords.length) return setErr("Export karne ke liye koi duty entry nahi hai.");
     const aoa = [
-      ["Date", "Shift", "Room", "Role", "Staff Name", "Beneficiary ID", "Seats", "Roll Range", "QPIDs"],
+      ["Date", "Shift", "Place", "Chief Supdt", "Centre Supdt", "Deputy Supdt", "Staff Name", "Role", "Room", "Beneficiary ID", "Seats", "Roll Range", "QPIDs"],
       ...dutyRecords.map((r) => [
         fmtDate(activeDate),
         activeShift,
-        r.room || "CENTER",
-        r.role,
+        placeEl.value || "Sampla",
+        chiefSupdt,
+        centreSupdt,
+        deputySupdt,
         r.staffName,
+        r.role,
+        r.room || "CENTER",
         r.beneficiaryId || "",
         r.seats || 0,
         r.rollRange || "",
@@ -396,15 +526,15 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       ])
     ];
     const wb = window.XLSX.utils.book_new();
-    window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(aoa), "Staff_Duty");
-    window.XLSX.writeFile(wb, `Staff_Duty_${activeDate}_${activeShift}.xlsx`);
+    window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(aoa), "EC2_3_Duty");
+    window.XLSX.writeFile(wb, `Duty_EC2_3_${activeDate}_${activeShift}.xlsx`);
   });
 
   async function bindFrame() {
     container.querySelector("#dutyFrameChip").textContent = `${fmtDate(activeDate)} (${activeShift})`;
     effectiveRooms = await loadEffectiveRoomsForFrame(activeDate, activeShift);
     if (destroyed) return;
-    renderRoomOptions();
+    renderTable();
 
     unsubSeating?.();
     unsubDuty?.();
@@ -413,7 +543,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     unsubSeating = subscribeSeatingFrame(activeDate, activeShift, (payload) => {
       if (destroyed) return;
       seatingSummaryByRoom = buildSeatingRoomSummary(payload);
-      renderRoomOptions();
+      renderTable();
     });
 
     unsubDuty = subscribeDutyShift(activeDate, activeShift, ({ records, hasSaved }) => {
@@ -423,6 +553,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       const badge = container.querySelector("#dutyBadge");
       badge.className = hasSaved ? "badge badge-base" : "badge badge-ov";
       badge.textContent = hasSaved ? `Saved (${dutyRecords.length})` : "No Duties Saved";
+      hydrateDraftsFromSavedDuties();
       renderTable();
     });
 
@@ -437,14 +568,14 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     if (destroyed) return;
     staffMaster = listStaffMasterRecords(raw);
     onCounts?.({ staff: staffMaster.length });
-    renderStaffOptions();
+    renderTopRoleDropdowns();
+    renderTable();
   });
 
   if (window.mduPortal?.onFrameChange) {
     unsubFrame = window.mduPortal.onFrameChange((next) => {
       activeDate = normalizeDateISO(next.date) || activeDate;
       activeShift = next.shift || activeShift;
-      resetForm();
       bindFrame();
     });
   }
