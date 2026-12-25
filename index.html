@@ -107,6 +107,7 @@
     import { loadMastersSummary } from "./services/masters.service.js";
     import { mountMasterControl } from "./modules/master-control.ui.js";
     import { mountSeatingStudio } from "./modules/seating.ui.js";
+    import { mountMemoBoard } from "./modules/memo.ui.js";
 
     const loginCard = document.getElementById("loginCard");
     const appShell = document.getElementById("appShell");
@@ -161,9 +162,14 @@
           frame,
           onCounts: (c) => window.mduPortal.setCounts(c)
         });
+      } else if (view === "memo") {
+        unmountActive = mountMemoBoard(viewContainer, {
+          username: activeProfile.username || "",
+          frame,
+          onCounts: (c) => window.mduPortal.setCounts(c)
+        });
       } else {
         const titles = {
-          memo: "📝 3. Live Memo & Absentee",
           duty: "📋 4. Staff Duty Board",
           billing: "💰 5. 3-Category Billing",
           strength: "📊 6. Consolidated Strength",
