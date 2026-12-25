@@ -1,5 +1,5 @@
 import { rtdb } from "../config/firebase-config.js";
-import { ref, remove, set } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { ref, remove, set, update } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import {
   getMyCentreCode,
   readCenterSection,
@@ -24,41 +24,27 @@ function makeKey(prefix, rawName = "") {
   return `${prefix}_${slug || "item"}_${Date.now()}`;
 }
 
-/**
- * Preserves official MDU QPID formats:
- * - 5-digit numeric: 61251
- * - 5-digit + alphabet: 61251A
- * - 5-digit + hyphen + alphabet/alnum: 61251-A
- */
 export function normalizeQpid(raw) {
   if (raw === null || raw === undefined) return "";
   let s = String(raw)
     .replace(/\.0$/, "")
     .trim()
     .toUpperCase()
-    .replace(/\s+/g, "");
+    .replace(/\s+/g, "")
+    .replace(/\s*-\s*/g, "-")
+    .replace(/[^A-Z0-9-]/g, "");
   if (!s) return "";
-  // Normalize hyphenated suffix spacing e.g. "61251 - a" -> "61251-A"
-  s = s.replace(/\s*-\s*/g, "-");
-  // Keep valid QPID characters (digits, letters, hyphen)
-  s = s.replace(/[^A-Z0-9-]/g, "");
-  // Match 5+ digits with optional -SUFFIX or SUFFIX
   const m = s.match(/^(\d{4,7})(?:-([A-Z0-9]+)|([A-Z]+))?$/);
   if (m) {
-    const base = m[1];
     const suffix = m[2] ? `-${m[2]}` : m[3] ? m[3] : "";
-    return `${base}${suffix}`;
+    return `${m[1]}${suffix}`;
   }
   return s;
 }
 
 export function splitQpidList(raw) {
   if (raw === null || raw === undefined) return [];
-  const parts = String(raw)
-    .split(/[\s,/;]+/)
-    .map((x) => normalizeQpid(x))
-    .filter(Boolean);
-  return [...new Set(parts)];
+  return [...new Set(String(raw).split(/[\s,/;]+/).map((x) => normalizeQpid(x)).filter(Boolean))];
 }
 
 export function normShift(shift = "Morning") {
@@ -91,7 +77,6 @@ export async function saveStaff({ id = "", name, designation, beneficiaryId = ""
   if (!cleanName) throw new Error("Staff Name required");
   const cleanBen = String(beneficiaryId || "").trim().toUpperCase();
   const key = id || makeKey("staff", cleanName);
-
   await saveCenterRecord("staff", key, {
     Username: username,
     Name: cleanName,
@@ -142,17 +127,10 @@ export function deleteScheduleItem(id) {
   return removeCenterRecord("examSchedule", id);
 }
 
-/* MODULE LOCKS (Date + Shift) */
+/* LOCKS */
 export function subscribeFrameLocks(date, shift, cb) {
   return subscribeCenterSection(`locks/${frameKey(date, shift)}`, (data) =>
-    cb({
-      seating: false,
-      memo: false,
-      duty: false,
-      attendance: false,
-      billing: false,
-      ...(data || {})
-    })
+    cb({ seating: false, memo: false, duty: false, attendance: false, billing: false, ...(data || {}) })
   );
 }
 
@@ -164,7 +142,6 @@ export async function saveFrameModuleLock(date, shift, moduleKey, locked, userna
   });
 }
 
-/* PAPER CODE LOCKS (Date + Shift + Paper Code) */
 export function subscribeFrameCodeLocks(date, shift, cb) {
   return subscribeCenterSection(`codeLocks/${frameKey(date, shift)}`, (data) => cb(data || {}));
 }
@@ -179,20 +156,24 @@ export async function saveFrameCodeLock(date, shift, paperCode, locked, username
   });
 }
 
-/* CENTRE STATEMENT UPLOAD (DEDUPED INTO RTDB students) */
+/* CENTRE STATEMENT UPLOAD: SKIP EXISTING, FILL BLANK FIELDS ONLY, ADD NEW */
 export async function uploadCentreStatementRows(rows = [], username = "") {
   const centreCode = await getMyCentreCode();
   const existingRaw = await readCenterSection("students");
-  const existingKeys = new Set();
+  const existingByKey = new Map();
 
-  Object.values(existingRaw || {}).forEach((r) => {
+  Object.entries(existingRaw || {}).forEach(([id, r]) => {
     const roll = String(r?.["Roll No"] ?? r?.rollNo ?? r?.roll ?? "").trim();
     const code = normalizeQpid(r?.["Paper Code"] ?? r?.paperCode ?? r?.code ?? "");
-    if (roll && code) existingKeys.add(`${roll}__${code}`);
+    if (roll && code) existingByKey.set(`${roll}__${code}`, { id, data: r });
   });
 
   let added = 0;
+  let filledBlanks = 0;
+  let skipped = 0;
   const batchKeys = new Set();
+
+  const FIELDS = ["Student Name", "Course", "Semester", "Paper Code", "Subject Name", "Type"];
 
   for (const row of rows || []) {
     const clean = {};
@@ -201,45 +182,69 @@ export async function uploadCentreStatementRows(rows = [], username = "") {
     });
 
     const roll = String(clean.examrollno ?? clean.rollno ?? clean.roll ?? "").trim();
-    const name = String(clean.studentname ?? clean.name ?? "").trim();
-    const course = String(clean.programmename ?? clean.coursename ?? clean.course ?? "").trim();
-    const sem = String(clean.sem ?? clean.semester ?? "").trim();
-    const type = String(clean.examtype ?? clean.type ?? "Regular").trim();
-    const subject = String(clean.subjectname ?? clean.subject ?? "").trim();
-    const rawCodes = clean.qpidlist ?? clean.qpid1 ?? clean.qpid ?? clean.papercode ?? clean.code ?? "";
-    const codes = splitQpidList(rawCodes);
-
+    const incoming = {
+      "Student Name": String(clean.studentname ?? clean.name ?? "").trim(),
+      Course: String(clean.programmename ?? clean.coursename ?? clean.course ?? "").trim(),
+      Semester: String(clean.sem ?? clean.semester ?? "").trim(),
+      Subject Name: String(clean.subjectname ?? clean.subject ?? "").trim(),
+      Type: String(clean.examtype ?? clean.type ?? "").trim()
+    };
+    const codes = splitQpidList(clean.qpidlist ?? clean.qpid1 ?? clean.qpid ?? clean.papercode ?? clean.code ?? "");
     if (!roll || !codes.length) continue;
 
     for (const code of codes) {
       const dedupKey = `${roll}__${code}`;
-      if (existingKeys.has(dedupKey) || batchKeys.has(dedupKey)) continue;
+      const existing = existingByKey.get(dedupKey);
+
+      if (existing) {
+        const patch = {};
+        FIELDS.forEach((f) => {
+          if (f === "Paper Code") return;
+          const curVal = String(existing.data?.[f] ?? "").trim();
+          const newVal = String(incoming[f] ?? "").trim();
+          if (!curVal && newVal) patch[f] = newVal;
+        });
+        if (Object.keys(patch).length > 0) {
+          await update(ref(rtdb, `centers/${centreCode}/students/${existing.id}`), patch);
+          existing.data = { ...existing.data, ...patch };
+          filledBlanks++;
+        } else {
+          skipped++;
+        }
+        continue;
+      }
+
+      if (batchKeys.has(dedupKey)) { skipped++; continue; }
       batchKeys.add(dedupKey);
+
       const safeKey = `st_${roll}_${code}`.replace(/[^A-Za-z0-9_-]/g, "_");
-      await set(ref(rtdb, `centers/${centreCode}/students/${safeKey}`), {
+      const record = {
         Username: username,
         "Roll No": roll,
-        "Student Name": name,
-        Course: course,
-        Semester: sem,
+        "Student Name": incoming["Student Name"],
+        Course: incoming.Course,
+        Semester: incoming.Semester,
         "Paper Code": code,
-        "Subject Name": subject,
-        Type: type
-      });
+        "Subject Name": incoming["Subject Name"],
+        Type: incoming.Type
+      };
+      await set(ref(rtdb, `centers/${centreCode}/students/${safeKey}`), record);
+      existingByKey.set(dedupKey, { id: safeKey, data: record });
       added++;
     }
   }
 
-  return { added, totalAfter: Object.keys(existingRaw || {}).length + added };
+  return { added, filledBlanks, skipped, totalAfter: existingByKey.size };
 }
 
-/* MASTER WORKBOOK SYNC (Students, Staff, Rooms, Schedule) */
 export async function syncMasterWorkbookData({ students = [], staff = [], rooms = [], schedule = [] }, username = "") {
-  const result = { studentsAdded: 0, staffSaved: 0, roomsSaved: 0, scheduleSaved: 0 };
+  const result = { studentsAdded: 0, studentsFilled: 0, studentsSkipped: 0, staffSaved: 0, roomsSaved: 0, scheduleSaved: 0 };
 
   if (students.length) {
     const stRes = await uploadCentreStatementRows(students, username);
     result.studentsAdded = stRes.added;
+    result.studentsFilled = stRes.filledBlanks;
+    result.studentsSkipped = stRes.skipped;
   }
 
   for (const s of staff) {
@@ -275,7 +280,6 @@ export async function syncMasterWorkbookData({ students = [], staff = [], rooms 
   return result;
 }
 
-/* STUDENTS PAGINATION & FILTER */
 export async function getStudentsPage({ page = 1, pageSize = 50, query = "" } = {}) {
   const raw = await readCenterSection("students");
   let list = toList(raw || {}).map((r) => ({
@@ -284,7 +288,8 @@ export async function getStudentsPage({ page = 1, pageSize = 50, query = "" } = 
     rollNo: String(r["Roll No"] ?? r.rollNo ?? r.roll ?? ""),
     semester: String(r.Semester ?? r.semester ?? r.sem ?? ""),
     studentName: String(r["Student Name"] ?? r.studentName ?? r.name ?? ""),
-    subjectName: String(r["Subject Name"] ?? r.subjectName ?? r.subject ?? "")
+    subjectName: String(r["Subject Name"] ?? r.subjectName ?? r.subject ?? ""),
+    type: String(r.Type ?? r.type ?? "")
   }));
 
   const q = String(query || "").trim().toLowerCase();
@@ -295,7 +300,8 @@ export async function getStudentsPage({ page = 1, pageSize = 50, query = "" } = 
         s.paperCode.toLowerCase().includes(q) ||
         s.studentName.toLowerCase().includes(q) ||
         s.subjectName.toLowerCase().includes(q) ||
-        s.course.toLowerCase().includes(q)
+        s.course.toLowerCase().includes(q) ||
+        s.type.toLowerCase().includes(q)
     );
   }
 
