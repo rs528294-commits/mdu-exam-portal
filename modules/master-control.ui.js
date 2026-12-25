@@ -218,7 +218,7 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     <div class="subpane hidden" data-pane="students">
       <div class="subbox row" style="justify-content:space-between;">
         <div class="row">
-          <input id="stSearchInput" placeholder="Search Roll No / QPID / Name / Course" style="min-width:240px;" />
+          <input id="stSearchInput" placeholder="Search Roll No / QPID / Name / Course / Type" style="min-width:250px;" />
           <label class="small fw-bold">Per Page:
             <select id="stPageSizeSelect">
               <option value="30">30</option>
@@ -278,7 +278,7 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
           schedule: wb.Sheets.Schedule ? XLSX.utils.sheet_to_json(wb.Sheets.Schedule) : []
         };
         const res = await syncMasterWorkbookData(payload, username);
-        statusEl.textContent = `Synced: Students +${res.studentsAdded}, Staff ${res.staffSaved}, Rooms ${res.roomsSaved}, Schedule ${res.scheduleSaved}`;
+        statusEl.textContent = `Synced: Students +${res.studentsAdded} (Blanks Filled: ${res.studentsFilled}, Skipped: ${res.studentsSkipped}), Staff ${res.staffSaved}, Rooms ${res.roomsSaved}, Schedule ${res.scheduleSaved}`;
         container.querySelector("#mcMasterFile").value = "";
         await loadStudentsTable();
       } catch (e) { statusEl.textContent = ""; showErr(e); }
@@ -299,7 +299,7 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
         const wb = XLSX.read(new Uint8Array(ev.target.result), { type: "array" });
         const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]);
         const res = await uploadCentreStatementRows(rows, username);
-        statusEl.textContent = `Added ${res.added} unique records (Total: ${res.totalAfter})`;
+        statusEl.textContent = `Added ${res.added}, Blanks Filled ${res.filledBlanks}, Skipped ${res.skipped} (Total: ${res.totalAfter})`;
         container.querySelector("#mcStmtFile").value = "";
         await loadStudentsTable();
       } catch (e) { statusEl.textContent = ""; showErr(e); }
@@ -320,7 +320,7 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
 
       const box = container.querySelector("#mcStudentsBox");
       if (!data.rows.length) { box.innerHTML = "<small>No matching students.</small>"; return; }
-      box.innerHTML = `<table><thead><tr><th>Course</th><th>QPID / Paper Code</th><th>Roll No</th><th>Sem</th><th>Student Name</th><th>Subject Name</th></tr></thead><tbody>${
+      box.innerHTML = `<table><thead><tr><th>Course</th><th>QPID / Paper Code</th><th>Roll No</th><th>Sem</th><th>Student Name</th><th>Subject Name</th><th>Type</th></tr></thead><tbody>${
         data.rows.map((r) => `<tr>
           <td>${esc(r.course)}</td>
           <td><b>${esc(r.paperCode)}</b></td>
@@ -328,6 +328,7 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
           <td>${esc(r.semester)}</td>
           <td>${esc(r.studentName)}</td>
           <td>${esc(r.subjectName)}</td>
+          <td>${esc(r.type)}</td>
         </tr>`).join("")
       }</tbody></table>`;
     } catch (e) { showErr(e); }
