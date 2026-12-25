@@ -23,6 +23,14 @@ function fmtDate(iso) {
   return p.length === 3 && p[0].length === 4 ? `${p[2]}-${p[1]}-${p[0]}` : iso || "";
 }
 
+function normNameKey(n) {
+  return String(n ?? "")
+    .toLowerCase()
+    .replace(/\b(dr\.?|sh\.?|shri|smt\.?|ms\.?|mr\.?|mrs\.?)\b/g, " ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
 function isLockedFlag(entry) {
   if (entry === true || entry === 1) return true;
   if (!entry || typeof entry !== "object") return false;
@@ -99,6 +107,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
         <div class="row">
           <h3 style="margin:0;">Live Center Staff Assignment Chart (Form No. Ec-2(3))</h3>
           <span id="dutyBadge" class="badge badge-base">Loading...</span>
+          <span id="dutyLockBadge" class="badge badge-base">Unlocked</span>
           <span id="dutyFrameChip" class="badge badge-base">${esc(fmtDate(activeDate))} (${esc(activeShift)})</span>
         </div>
         <div class="row">
@@ -143,7 +152,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
             <th>Master Designation</th>
             <th>Effective Duty Role</th>
             <th>Assign Exam Room / Duty Area</th>
-            <th style="width:125px;text-align:center;">Allotted Candidates</th>
+            <th style="width:125px;text-align:center;">No. of Candidates</th>
           </tr>
         </thead>
         <tbody id="dutyTableBody"></tbody>
@@ -180,6 +189,41 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     renderOfficialPreview();
   });
 
+  function mergeDisplayStaffList() {
+    const map = new Map();
+    staffMaster.forEach((s) => {
+      if (!s?.name) return;
+      map.set(normNameKey(s.name) || s.name.toLowerCase(), { ...s, isMaster: true });
+    });
+    dutyRecords.forEach((r) => {
+      const name = String(r?.staffName || "").trim();
+      if (!name) return;
+      const key = normNameKey(name) || name.toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, {
+          id: r.id,
+          name,
+          designation: r.role || "Assistant",
+          beneficiaryId: r.beneficiaryId || "",
+          isMaster: false
+        });
+      }
+    });
+    return [...map.values()];
+  }
+
+  function findSeatingRoomMeta(roomName) {
+    if (!roomName) return null;
+    const key = String(roomName).trim().toLowerCase();
+    if (seatingSummaryByRoom[key]) return seatingSummaryByRoom[key];
+    const numOnly = key.replace(/^room[\s_-]*/i, "").trim();
+    const match = Object.values(seatingSummaryByRoom).find((s) => {
+      const sk = String(s.room || "").trim().toLowerCase();
+      return sk === key || sk.replace(/^room[\s_-]*/i, "").trim() === numOnly;
+    });
+    return match || null;
+  }
+
   function totalStrength() {
     return Object.values(seatingSummaryByRoom).reduce((acc, r) => acc + (Number(r.seats) || 0), 0);
   }
@@ -202,26 +246,29 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
   function getRoomOptionsHtml(selectedRoom = "") {
     const names = [...new Set([
       ...effectiveRooms.map((r) => r.name),
-      ...Object.values(seatingSummaryByRoom).map((s) => s.room)
+      ...Object.values(seatingSummaryByRoom).map((s) => s.room),
+      ...(selectedRoom ? [selectedRoom] : [])
     ])].filter(Boolean);
 
     return (
       `<option value="">On Duty / Select Room</option>` +
       names.map((n) => {
-        const meta = seatingSummaryByRoom[n.trim().toLowerCase()];
+        const meta = findSeatingRoomMeta(n);
         const tag = meta ? ` (${meta.seats})` : "";
-        const sel = n === selectedRoom ? "selected" : "";
+        const sel = n.trim().toLowerCase() === String(selectedRoom || "").trim().toLowerCase() ? "selected" : "";
         return `<option value="${esc(n)}" ${sel}>${esc(n)}${esc(tag)}</option>`;
       }).join("")
     );
   }
 
   function renderTopRoleDropdowns() {
+    const list = mergeDisplayStaffList();
     const opts = (picked) =>
       `<option value="">-- Select --</option>` +
-      staffMaster.map((s) => {
+      list.map((s) => {
         const lbl = s.designation ? `${s.name} (${s.designation})` : s.name;
-        return `<option value="${esc(s.name)}" ${s.name === picked ? "selected" : ""}>${esc(lbl)}</option>`;
+        const sel = normNameKey(s.name) === normNameKey(picked) ? "selected" : "";
+        return `<option value="${esc(s.name)}" ${sel}>${esc(lbl)}</option>`;
       }).join("");
 
     chiefSel.innerHTML = opts(chiefSupdt);
@@ -237,7 +284,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
 
     dutyRecords.forEach((r) => {
       const roleLow = String(r.role || "").toLowerCase();
-      const masterMatch = staffMaster.find((m) => m.name.toLowerCase() === String(r.staffName || "").toLowerCase());
+      const masterMatch = staffMaster.find((m) => normNameKey(m.name) === normNameKey(r.staffName));
       const masterDesig = String(masterMatch?.designation || "").toLowerCase();
 
       if (roleLow.includes("chief superintendent")) chiefSupdt = r.staffName;
@@ -246,16 +293,18 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
         deputySupdt = r.staffName;
       }
 
-      if (r.staffName) {
-        nextDrafts[r.staffName.toLowerCase()] = {
+      const key = normNameKey(r.staffName) || String(r.staffName || "").toLowerCase();
+      if (key) {
+        const meta = findSeatingRoomMeta(r.room);
+        nextDrafts[key] = {
           id: r.id,
           onShift: true,
           role: r.role || "Assistant",
-          room: r.room || "",
+          room: meta?.room || r.room || "",
           beneficiaryId: r.beneficiaryId || masterMatch?.beneficiaryId || "",
-          rollRange: r.rollRange || "",
-          seats: r.seats || 0,
-          codes: r.codes || []
+          rollRange: meta?.rollRange || r.rollRange || "",
+          seats: meta?.seats ?? r.seats ?? 0,
+          codes: meta?.codes || r.codes || []
         };
       }
     });
@@ -265,7 +314,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
   }
 
   function getEffectiveRoleForDraft(staffName, draft) {
-    const isDeputyPicked = deputySupdt && deputySupdt.toLowerCase() === staffName.toLowerCase();
+    const isDeputyPicked = deputySupdt && normNameKey(deputySupdt) === normNameKey(staffName);
     if (isDeputyPicked) {
       return isDeputyAssistantMode() ? "Assistant" : "Deputy Superintendent";
     }
@@ -274,46 +323,41 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
 
   function buildOfficialChartRows() {
     const deputyAsAssistant = isDeputyAssistantMode();
+    const displayStaff = mergeDisplayStaffList();
     const rows = [];
 
-    // 1. Deputy Superintendent always first (if selected or present in master)
     if (deputySupdt) {
-      const dKey = deputySupdt.toLowerCase();
+      const dKey = normNameKey(deputySupdt) || deputySupdt.toLowerCase();
       const dDraft = rowDrafts[dKey] || {};
-      const meta = dDraft.room ? seatingSummaryByRoom[dDraft.room.trim().toLowerCase()] : null;
+      const meta = findSeatingRoomMeta(dDraft.room);
       rows.push({
         name: deputySupdt,
         designation: deputyAsAssistant ? "Assistant" : "Deputy Superintendent",
         room: dDraft.room || "On Duty",
-        seats: meta?.seats ?? dDraft.seats ?? "",
+        seats: meta?.seats ?? (dDraft.seats || ""),
         isDeputy: true
       });
     }
 
-    // 2. Remaining on-shift staff (excluding Chief Supdt, Centre Supdt, Chief Clerk)
-    staffMaster.forEach((s) => {
-      const key = s.name.toLowerCase();
-      if (deputySupdt && key === deputySupdt.toLowerCase()) return;
+    displayStaff.forEach((s) => {
+      const key = normNameKey(s.name) || s.name.toLowerCase();
+      if (deputySupdt && key === (normNameKey(deputySupdt) || deputySupdt.toLowerCase())) return;
       const d = rowDrafts[key];
       if (!d?.onShift) return;
       const effRole = getEffectiveRoleForDraft(s.name, d);
       if (isExcludedFromEc23(effRole) || isExcludedFromEc23(s.designation)) return;
 
-      const meta = d.room ? seatingSummaryByRoom[d.room.trim().toLowerCase()] : null;
+      const meta = findSeatingRoomMeta(d.room);
       rows.push({
         name: s.name,
         designation: effRole,
         room: d.room || "On Duty",
-        seats: meta?.seats ?? dDraftSeats(d),
+        seats: meta?.seats ?? (d.seats || ""),
         isDeputy: false
       });
     });
 
     return rows;
-  }
-
-  function dDraftSeats(d) {
-    return d?.seats ? d.seats : "";
   }
 
   function buildOfficialChartHtml() {
@@ -390,15 +434,16 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     const tbody = container.querySelector("#dutyTableBody");
     updateStrengthNote();
 
-    if (!staffMaster.length) {
+    const displayStaff = mergeDisplayStaffList();
+    if (!displayStaff.length) {
       tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:#64748b;">Staff Master mein koi record nahi hai.</td></tr>`;
       renderOfficialPreview();
       return;
     }
 
     let onShiftCount = 0;
-    const rowsHtml = staffMaster.map((s) => {
-      const key = s.name.toLowerCase();
+    const rowsHtml = displayStaff.map((s) => {
+      const key = normNameKey(s.name) || s.name.toLowerCase();
       const draft = rowDrafts[key] || {
         onShift: false,
         role: s.designation || "Assistant",
@@ -411,7 +456,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       if (draft.onShift) onShiftCount++;
 
       const effRole = getEffectiveRoleForDraft(s.name, draft);
-      const roomMeta = draft.room ? seatingSummaryByRoom[draft.room.trim().toLowerCase()] : null;
+      const roomMeta = findSeatingRoomMeta(draft.room);
       const allotted = draft.onShift ? (roomMeta?.seats ?? draft.seats ?? 0) : 0;
 
       return `
@@ -442,8 +487,8 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     tbody.querySelectorAll(".duty-onshift").forEach((chk) =>
       chk.addEventListener("change", () => {
         const name = chk.dataset.staff;
-        const key = name.toLowerCase();
-        const master = staffMaster.find((x) => x.name.toLowerCase() === key);
+        const key = normNameKey(name) || name.toLowerCase();
+        const master = staffMaster.find((x) => (normNameKey(x.name) || x.name.toLowerCase()) === key);
         const cur = rowDrafts[key] || {
           role: master?.designation || "Assistant",
           room: "",
@@ -456,7 +501,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
 
     tbody.querySelectorAll(".duty-role-sel").forEach((sel) =>
       sel.addEventListener("change", () => {
-        const key = sel.dataset.staff.toLowerCase();
+        const key = normNameKey(sel.dataset.staff) || sel.dataset.staff.toLowerCase();
         rowDrafts[key] = { ...(rowDrafts[key] || { onShift: true }), role: sel.value };
         renderOfficialPreview();
       })
@@ -464,9 +509,9 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
 
     tbody.querySelectorAll(".duty-room-sel").forEach((sel) =>
       sel.addEventListener("change", () => {
-        const key = sel.dataset.staff.toLowerCase();
+        const key = normNameKey(sel.dataset.staff) || sel.dataset.staff.toLowerCase();
         const room = sel.value;
-        const meta = seatingSummaryByRoom[room.trim().toLowerCase()];
+        const meta = findSeatingRoomMeta(room);
         rowDrafts[key] = {
           ...(rowDrafts[key] || { onShift: true, role: "Assistant" }),
           room,
@@ -483,8 +528,11 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
 
   function applyLockState() {
     const lockBtn = container.querySelector("#dutyLockBtn");
+    const lockBadge = container.querySelector("#dutyLockBadge");
     lockBtn.className = isLocked ? "secondary" : "warn";
     lockBtn.textContent = isLocked ? "Unlock Module" : "Lock Module";
+    lockBadge.className = isLocked ? "badge badge-ov" : "badge badge-base";
+    lockBadge.textContent = isLocked ? "Locked" : "Unlocked";
     chiefSel.disabled = isLocked;
     centreSel.disabled = isLocked;
     deputySel.disabled = isLocked;
@@ -497,7 +545,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     let updated = 0;
     Object.values(rowDrafts).forEach((d) => {
       if (!d?.room) return;
-      const meta = seatingSummaryByRoom[d.room.trim().toLowerCase()];
+      const meta = findSeatingRoomMeta(d.room);
       if (meta) {
         d.rollRange = meta.rollRange || "";
         d.seats = meta.seats || 0;
@@ -516,7 +564,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
   deputySel.addEventListener("change", () => {
     deputySupdt = deputySel.value;
     if (deputySupdt) {
-      const k = deputySupdt.toLowerCase();
+      const k = normNameKey(deputySupdt) || deputySupdt.toLowerCase();
       rowDrafts[k] = {
         ...(rowDrafts[k] || {}),
         onShift: true,
@@ -539,8 +587,9 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
 
       for (const [name, role] of topRoles) {
         if (!name) continue;
-        const m = staffMaster.find((x) => x.name === name);
-        const d = rowDrafts[name.toLowerCase()] || {};
+        const key = normNameKey(name) || name.toLowerCase();
+        const m = staffMaster.find((x) => (normNameKey(x.name) || x.name.toLowerCase()) === key);
+        const d = rowDrafts[key] || {};
         await saveDutyAssignment(
           activeDate,
           activeShift,
@@ -556,18 +605,19 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
           },
           username
         );
-        savedNames.add(name.toLowerCase());
+        savedNames.add(key);
       }
 
-      for (const s of staffMaster) {
-        const key = s.name.toLowerCase();
+      const displayStaff = mergeDisplayStaffList();
+      for (const s of displayStaff) {
+        const key = normNameKey(s.name) || s.name.toLowerCase();
         const d = rowDrafts[key];
         if (!d?.onShift) {
           if (d?.id) await deleteDutyAssignment(activeDate, activeShift, d.id);
           continue;
         }
         if (savedNames.has(key)) continue;
-        const meta = d.room ? seatingSummaryByRoom[d.room.trim().toLowerCase()] : null;
+        const meta = findSeatingRoomMeta(d.room);
         await saveDutyAssignment(
           activeDate,
           activeShift,
@@ -627,14 +677,18 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     const prof = window.mduPortal?.getProfile() || {};
     const slips = dutyRecords
       .filter((r) => !isExcludedFromEc23(r.role))
-      .map((r) => `
-        <div class="slip">
-          <div><b>${esc(prof.collegeName || "GOVT. COLLEGE SAMPLA")} (${esc(prof.centreCode || "819")})</b> — Duty Slip</div>
-          <div style="margin-top:6px;"><b>Date / Shift:</b> ${esc(fmtDate(activeDate))} (${esc(activeShift)}) | <b>Room:</b> ${esc(r.room || "On Duty")}</div>
-          <div><b>Role:</b> ${esc(r.role)} | <b>Staff:</b> ${esc(r.staffName)} | <b>Ben ID:</b> ${esc(r.beneficiaryId || "-")}</div>
-          <div><b>Seats:</b> ${esc(r.seats || 0)} | <b>Roll Range:</b> ${esc(r.rollRange || "-")} | <b>QPIDs:</b> ${esc((r.codes || []).join(", ") || "-")}</div>
-        </div>
-      `).join("");
+      .map((r) => {
+        const meta = findSeatingRoomMeta(r.room);
+        const seats = meta?.seats ?? r.seats ?? 0;
+        return `
+          <div class="slip">
+            <div><b>${esc(prof.collegeName || "GOVT. COLLEGE SAMPLA")} (${esc(prof.centreCode || "819")})</b> — Duty Slip</div>
+            <div style="margin-top:6px;"><b>Date / Shift:</b> ${esc(fmtDate(activeDate))} (${esc(activeShift)}) | <b>Room:</b> ${esc(r.room || "On Duty")}</div>
+            <div><b>Role:</b> ${esc(r.role)} | <b>Staff:</b> ${esc(r.staffName)} | <b>Ben ID:</b> ${esc(r.beneficiaryId || "-")}</div>
+            <div><b>Seats:</b> ${esc(seats)} | <b>Roll Range:</b> ${esc(meta?.rollRange || r.rollRange || "-")} | <b>QPIDs:</b> ${esc((meta?.codes || r.codes || []).join(", ") || "-")}</div>
+          </div>
+        `;
+      }).join("");
     openPrint("Staff Duty Slips", slips);
   });
 
@@ -642,21 +696,24 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     if (typeof window.XLSX === "undefined") return setErr("SheetJS (XLSX) load nahi hui.");
     const aoa = [
       ["Date", "Shift", "Place", "Chief Supdt", "Centre Supdt", "Deputy Supdt", "Staff Name", "Role", "Room", "Beneficiary ID", "Seats", "Roll Range", "QPIDs"],
-      ...dutyRecords.map((r) => [
-        fmtDate(activeDate),
-        activeShift,
-        placeEl.value || "Sampla",
-        chiefSupdt,
-        centreSupdt,
-        deputySupdt,
-        r.staffName,
-        r.role,
-        r.room || "On Duty",
-        r.beneficiaryId || "",
-        r.seats || 0,
-        r.rollRange || "",
-        (r.codes || []).join(", ")
-      ])
+      ...dutyRecords.map((r) => {
+        const meta = findSeatingRoomMeta(r.room);
+        return [
+          fmtDate(activeDate),
+          activeShift,
+          placeEl.value || "Sampla",
+          chiefSupdt,
+          centreSupdt,
+          deputySupdt,
+          r.staffName,
+          r.role,
+          r.room || "On Duty",
+          r.beneficiaryId || "",
+          meta?.seats ?? r.seats ?? 0,
+          meta?.rollRange || r.rollRange || "",
+          (meta?.codes || r.codes || []).join(", ")
+        ];
+      })
     ];
     const wb = window.XLSX.utils.book_new();
     window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(aoa), "Ec2_3_Duty");
