@@ -2,7 +2,8 @@ import {
   subscribeMemoShift,
   saveMemoCodeState,
   saveAllMemoCodesForShift,
-  clearMemoShift
+  clearMemoShift,
+  importLegacyMemoAndLocksFromWorkbook
 } from "../services/memo.service.js";
 import { loadExamDayStudents, normalizeDateISO } from "../services/seating.service.js";
 import {
@@ -37,6 +38,15 @@ function isLockedFlag(entry) {
   return v === true || v === 1 || String(v).toLowerCase() === "true" || String(v).toLowerCase() === "yes";
 }
 
+function findCodeLockEntry(codeLocks, code) {
+  if (!codeLocks || typeof codeLocks !== "object") return undefined;
+  const clean = normalizeQpid(code);
+  if (codeLocks[clean] !== undefined) return codeLocks[clean];
+  if (codeLocks[code] !== undefined) return codeLocks[code];
+  const entry = Object.entries(codeLocks).find(([k]) => normalizeQpid(k) === clean);
+  return entry ? entry[1] : undefined;
+}
+
 function numberToWords(num) {
   const n = parseInt(num, 10);
   if (Number.isNaN(n)) return "";
@@ -63,6 +73,7 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
   let frameLocks = {};
   let codeLocks = {};
   let filterCode = "ALL";
+  let pendingWorkbook = null;
 
   let unsubMemo = null;
   let unsubLocks = null;
@@ -91,12 +102,24 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
         <div class="row">
           <h3 style="margin:0;">Live Memo &amp; Absentee Board</h3>
           <span id="memoBadge" class="badge badge-base">No Data</span>
+          <span id="memoFrameChip" class="badge badge-base">${esc(fmtDate(activeDate))} (${esc(activeShift)})</span>
         </div>
         <div class="row">
           <button type="button" id="memoSaveAllBtn">Save All Memos</button>
           <button type="button" id="memoGlobalLockBtn" class="warn">Global Memo Lock</button>
         </div>
       </div>
+    </div>
+
+    <div class="subbox row" style="justify-content:space-between;">
+      <div class="row">
+        <label class="small fw-bold">Legacy Excel Backfill (.xlsx):
+          <input type="file" id="memoLegacyFile" accept=".xlsx,.xls" />
+        </label>
+        <button type="button" id="memoPreviewLegacyBtn" class="ghost">Preview Import</button>
+        <button type="button" id="memoApplyLegacyBtn" class="secondary" disabled>Import to RTDB</button>
+      </div>
+      <span id="memoLegacySummary" class="small"></span>
     </div>
 
     <div id="memoErr" class="err"></div>
@@ -156,7 +179,7 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
 
   const mKey = (roll, code) => `${String(roll).trim()}_${normalizeQpid(code)}`;
   const isGlobalLocked = () => isLockedFlag(frameLocks?.memo);
-  const isCodeLocked = (code) => isGlobalLocked() || isLockedFlag(codeLocks?.[normalizeQpid(code)]);
+  const isCodeLocked = (code) => isGlobalLocked() || isLockedFlag(findCodeLockEntry(codeLocks, code));
 
   const placeEl = container.querySelector("#memoPlace");
   const offNameEl = container.querySelector("#memoOfficerName");
@@ -176,6 +199,53 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
     renderPreview();
   }
   [placeEl, offNameEl, offMobEl].forEach((el) => el.addEventListener("input", saveMeta));
+
+  // Legacy Excel dry-run preview & import
+  const legacyFileEl = container.querySelector("#memoLegacyFile");
+  const legacySumEl = container.querySelector("#memoLegacySummary");
+  const applyLegacyBtn = container.querySelector("#memoApplyLegacyBtn");
+
+  container.querySelector("#memoPreviewLegacyBtn").addEventListener("click", () => {
+    const file = legacyFileEl.files?.[0];
+    if (!file) return setErr("Pehle legacy Excel file chunein.");
+    if (typeof window.XLSX === "undefined") return setErr("SheetJS (XLSX) load nahi hui.");
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      try {
+        const wb = window.XLSX.read(new Uint8Array(ev.target.result), { type: "array" });
+        const targetUser = String(username || "").trim().toLowerCase();
+        const matchUser = (row) => {
+          const ru = String(row?.Username ?? row?.username ?? "").trim().toLowerCase();
+          return !targetUser || !ru || ru === targetUser;
+        };
+        const mRows = wb.Sheets.Memo_State_Store ? window.XLSX.utils.sheet_to_json(wb.Sheets.Memo_State_Store).filter(matchUser) : [];
+        const lRows = wb.Sheets.Locks_Master ? window.XLSX.utils.sheet_to_json(wb.Sheets.Locks_Master).filter(matchUser) : [];
+        const cRows = wb.Sheets.Code_Locks_Master ? window.XLSX.utils.sheet_to_json(wb.Sheets.Code_Locks_Master).filter(matchUser) : [];
+        pendingWorkbook = wb;
+        applyLegacyBtn.disabled = false;
+        legacySumEl.textContent = `Preview (${username || "all"}): Memo rows ${mRows.length}, Locks ${lRows.length}, Code Locks ${cRows.length}`;
+        setOk("Dry-run ready. Verify count aur 'Import to RTDB' dabayein.");
+      } catch (e) {
+        pendingWorkbook = null;
+        applyLegacyBtn.disabled = true;
+        setErr(e.message || "Excel read failed.");
+      }
+    };
+    reader.readAsArrayBuffer(file);
+  });
+
+  applyLegacyBtn.addEventListener("click", async () => {
+    if (!pendingWorkbook) return setErr("Pehle Preview Import karein.");
+    try {
+      const res = await importLegacyMemoAndLocksFromWorkbook(pendingWorkbook, username);
+      applyLegacyBtn.disabled = true;
+      pendingWorkbook = null;
+      legacyFileEl.value = "";
+      setOk(`Imported: ${res.memoGroupsImported} memo groups, ${res.locksImported} locks, ${res.codeLocksImported} code locks.`);
+    } catch (e) {
+      setErr(e.message || "Import failed.");
+    }
+  });
 
   function buildCodePayload(code) {
     const clean = normalizeQpid(code);
@@ -252,7 +322,7 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
       btn.addEventListener("click", async () => {
         const code = btn.dataset.lockCode;
         if (isGlobalLocked()) return setErr("Global Memo Lock active hai.");
-        const next = !isLockedFlag(codeLocks?.[code]);
+        const next = !isLockedFlag(findCodeLockEntry(codeLocks, code));
         try {
           if (next) await saveMemoCodeState(activeDate, activeShift, code, buildCodePayload(code), username);
           await saveFrameCodeLock(activeDate, activeShift, code, next, username);
@@ -560,6 +630,7 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
   async function loadFrame() {
     filterCode = "ALL";
     statusMap = {}; strayMap = {}; umcMap = {}; extraMap = {}; savedCodes.clear();
+    container.querySelector("#memoFrameChip").textContent = `${fmtDate(activeDate)} (${activeShift})`;
     container.querySelector("#memoSavedBanner").classList.add("hidden");
 
     dayData = await loadExamDayStudents(activeDate, activeShift);
