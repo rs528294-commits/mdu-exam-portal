@@ -93,7 +93,9 @@ export function buildSeatingRoomSummary(seatingPayload) {
 }
 
 function normalizeDutyRecord(id, raw, fallbackDate, fallbackShift) {
-  const room = String(raw?.room ?? raw?.RoomNo ?? raw?.["Room No"] ?? raw?.roomName ?? "").trim();
+  const room = String(
+    raw?.room ?? raw?.RoomNo ?? raw?.["Room No"] ?? raw?.roomName ?? raw?.DutyArea ?? ""
+  ).trim();
   const role = String(
     raw?.role ?? raw?.Role ?? raw?.effectiveRole ?? raw?.Designation ?? raw?.designation ?? "Assistant"
   ).trim();
@@ -106,7 +108,7 @@ function normalizeDutyRecord(id, raw, fallbackDate, fallbackShift) {
     .trim()
     .toUpperCase();
   const rollRange = String(raw?.rollRange ?? raw?.RollRange ?? raw?.["Roll Range"] ?? "").trim();
-  const seats = Number(raw?.seats ?? raw?.Seats ?? raw?.Strength ?? raw?.allotted ?? 0) || 0;
+  const seats = Number(raw?.seats ?? raw?.Seats ?? raw?.Strength ?? raw?.allotted ?? raw?.candidates ?? 0) || 0;
   const codes = Array.isArray(raw?.codes)
     ? raw.codes.map(normalizeQpid).filter(Boolean)
     : String(raw?.codes ?? raw?.QPIDs ?? "")
@@ -164,23 +166,22 @@ export function subscribeDutyShift(date, shift, callback) {
   const variants = frameKeyVariants(iso, shiftNorm);
 
   const frameNodes = {};
-  let legacyStoreData = null;
+  let legacyDutyStore = null;
+  let legacyRosterStore = null;
   let allDutyRootData = null;
 
   const emit = () => {
     const map = new Map();
 
-    // 1. Legacy Staff_Duty_Store (flat rows)
-    collectFromNode(legacyStoreData, map, iso, shiftNorm, false);
+    collectFromNode(legacyDutyStore, map, iso, shiftNorm, false);
+    collectFromNode(legacyRosterStore, map, iso, shiftNorm, false);
 
-    // 2. Any matching date_shift variant under dutyAssignments
     if (allDutyRootData && typeof allDutyRootData === "object") {
       variants.forEach((vk) => {
         if (allDutyRootData[vk]) collectFromNode(allDutyRootData[vk], map, iso, shiftNorm, true);
       });
     }
 
-    // 3. Primary direct frame subscriptions (highest priority)
     variants.forEach((vk) => {
       if (frameNodes[vk]) collectFromNode(frameNodes[vk], map, iso, shiftNorm, true);
     });
@@ -200,8 +201,13 @@ export function subscribeDutyShift(date, shift, callback) {
     })
   );
 
-  const unsubLegacy = subscribeCenterSection("Staff_Duty_Store", (raw) => {
-    legacyStoreData = raw || null;
+  const unsubLegacy1 = subscribeCenterSection("Staff_Duty_Store", (raw) => {
+    legacyDutyStore = raw || null;
+    emit();
+  });
+
+  const unsubLegacy2 = subscribeCenterSection("Duty_Roster_Store", (raw) => {
+    legacyRosterStore = raw || null;
     emit();
   });
 
@@ -212,7 +218,8 @@ export function subscribeDutyShift(date, shift, callback) {
 
   return () => {
     unsubs.forEach((fn) => fn?.());
-    unsubLegacy?.();
+    unsubLegacy1?.();
+    unsubLegacy2?.();
     unsubRoot?.();
   };
 }
