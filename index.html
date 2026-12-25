@@ -79,6 +79,15 @@
           <h2 id="collegeTitle" style="margin:0;"></h2>
           <small id="centerMeta"></small>
         </div>
+        <div class="row">
+          <span class="small" style="font-weight:700;">Active Frame:</span>
+          <input id="examDate" type="date" />
+          <select id="examShift">
+            <option value="Morning">Morning</option>
+            <option value="Evening">Evening</option>
+          </select>
+          <button id="loadFrameBtn" type="button" class="secondary">Load Data</button>
+        </div>
       </div>
 
       <div class="stats">
@@ -100,23 +109,49 @@
     const loginCard = document.getElementById("loginCard");
     const appShell = document.getElementById("appShell");
     const viewContainer = document.getElementById("viewContainer");
+    const examDateEl = document.getElementById("examDate");
+    const examShiftEl = document.getElementById("examShift");
+
+    examDateEl.value = new Date().toISOString().slice(0, 10);
+
     let activeProfile = null;
+    let activeView = "master";
     let unmountActive = null;
+    let activeController = null;
+    const frameListeners = new Set();
+
+    window.mduPortal = {
+      getFrame: () => ({ date: examDateEl.value, shift: examShiftEl.value }),
+      getProfile: () => activeProfile,
+      onFrameChange: (fn) => {
+        frameListeners.add(fn);
+        return () => frameListeners.delete(fn);
+      },
+      setCounts: (counts = {}) => {
+        if (counts.staff !== undefined) document.getElementById("staffCount").textContent = counts.staff;
+        if (counts.rooms !== undefined) document.getElementById("roomsCount").textContent = counts.rooms;
+        if (counts.schedule !== undefined) document.getElementById("scheduleCount").textContent = counts.schedule;
+        if (counts.students !== undefined) document.getElementById("studentsCount").textContent = counts.students;
+      }
+    };
 
     function openView(view) {
+      activeView = view;
       document.querySelectorAll(".nav-btn[data-view]").forEach((b) =>
         b.classList.toggle("active", b.dataset.view === view)
       );
       if (unmountActive) { unmountActive(); unmountActive = null; }
+      activeController = null;
       if (!activeProfile) return;
+
+      const frame = window.mduPortal.getFrame();
 
       if (view === "master") {
         unmountActive = mountMasterControl(viewContainer, {
           username: activeProfile.username || "",
-          onRoomCount: (n) => (document.getElementById("roomsCount").textContent = n),
-          onStaffCount: (n) => (document.getElementById("staffCount").textContent = n),
-          onScheduleCount: (n) => (document.getElementById("scheduleCount").textContent = n),
-          onStudentCount: (n) => (document.getElementById("studentsCount").textContent = n)
+          frame,
+          onFrameChange: (ctrl) => { activeController = ctrl; },
+          onCounts: (c) => window.mduPortal.setCounts(c)
         });
       } else {
         const titles = {
@@ -128,9 +163,25 @@
           answersheet: "📄 7. Answer Sheet Record",
           bookreg: "📘 8. Answer Book Register"
         };
-        viewContainer.innerHTML = `<h3 style="margin-top:0;">${titles[view] || view}</h3><p style="color:#64748b;">Ready for module paste — agla batch paste karte hi yeh tab live ho jayega.</p>`;
+        viewContainer.innerHTML = `
+          <h3 style="margin-top:0;">${titles[view] || view}</h3>
+          <p style="color:#64748b;">Active Frame: <b>${frame.date} (${frame.shift})</b> — agle step mein yeh module live mount hoga.</p>`;
       }
     }
+
+    function applyFrameReload() {
+      const frame = window.mduPortal.getFrame();
+      if (activeController?.setFrame) {
+        activeController.setFrame(frame.date, frame.shift);
+      }
+      frameListeners.forEach((fn) => {
+        try { fn(frame); } catch (_) {}
+      });
+    }
+
+    document.getElementById("loadFrameBtn").addEventListener("click", applyFrameReload);
+    examDateEl.addEventListener("change", applyFrameReload);
+    examShiftEl.addEventListener("change", applyFrameReload);
 
     document.querySelectorAll(".nav-btn[data-view]").forEach((btn) =>
       btn.addEventListener("click", () => openView(btn.dataset.view))
@@ -151,11 +202,13 @@
 
     document.getElementById("logoutBtn").addEventListener("click", async () => {
       if (unmountActive) { unmountActive(); unmountActive = null; }
+      activeController = null;
       await logoutCenter();
     });
 
     watchAuth(async (profile) => {
       if (unmountActive) { unmountActive(); unmountActive = null; }
+      activeController = null;
       activeProfile = profile;
       if (!profile) {
         appShell.classList.add("hidden");
@@ -169,12 +222,9 @@
         `User: ${profile.username} | Centre Code: ${profile.centreCode || "-"}`;
 
       const summary = await loadMastersSummary(profile.username);
-      document.getElementById("staffCount").textContent = summary.staff;
-      document.getElementById("roomsCount").textContent = summary.rooms;
-      document.getElementById("scheduleCount").textContent = summary.schedule;
-      document.getElementById("studentsCount").textContent = summary.students;
+      window.mduPortal.setCounts(summary);
 
-      openView("master");
+      openView(activeView || "master");
     });
   </script>
 </body>
