@@ -94,9 +94,16 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       .duty-table th, .duty-table td { vertical-align: middle; }
       .duty-table tr.off-row { opacity: 0.65; background: #f8fafc; }
       .duty-table select { min-width: 155px; }
-      .duty-preview-box { margin-top: 12px; border: 1.5px solid #0f172a; border-radius: 8px; padding: 20px 28px; background: #fff; color: #000; font-family: "Times New Roman", Times, serif; }
-      .duty-preview-box table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 12.5px; }
-      .duty-preview-box th, .duty-preview-box td { border: 1px solid #000; padding: 5px 7px; color: #000; background: #fff; }
+      .duty-preview-box { margin-top: 12px; border: 1.5px solid #0f172a; border-radius: 8px; padding: 24px 36px; background: #fff; color: #000; font-family: "Times New Roman", Times, serif; }
+      .duty-preview-box .ec23-press-row { display: flex; justify-content: space-between; font-size: 11px; margin-bottom: 4px; color: #000; }
+      .duty-preview-box .ec23-univ { text-align: center; font-weight: 700; font-size: 17px; letter-spacing: 0.4px; color: #000; }
+      .duty-preview-box .ec23-sub { text-align: center; font-size: 13px; margin: 4px 0 10px; color: #000; }
+      .duty-preview-box .ec23-note { text-align: center; font-size: 11px; margin: 6px 0 10px; color: #000; }
+      .duty-preview-box table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12.5px; margin-top: 0; }
+      .duty-preview-box th, .duty-preview-box td { border: 1.2px solid #000; padding: 6px 8px; color: #000; background: #fff; }
+      .duty-preview-box .ec23-meta-table td.lbl { font-weight: 700; background: #fafafa; }
+      .duty-preview-box .ec23-grid-table th { background: #f3f4f6; font-weight: 700; }
+      .duty-preview-box .ec23-footer { display: flex; justify-content: space-between; margin-top: 40px; font-size: 13px; font-weight: 700; color: #000; }
     </style>
 
     <div class="subbox">
@@ -406,63 +413,83 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     const college = prof.collegeName || "GOVT. COLLEGE SAMPLA";
     const centre = prof.centreCode || "819";
     const place = placeEl.value.trim() || "Sampla";
+    const dispDateShift = `${fmtDate(activeDate)} (${activeShift})`;
     const rows = buildOfficialChartRows();
 
-    const bodyHtml = rows.length
-      ? rows.map((r, i) => `
-          <tr>
+    const minRows = Math.max(rows.length, 8);
+    const bodyHtml = Array.from({ length: minRows }, (_, i) => {
+      const r = rows[i];
+      if (!r) {
+        return `
+          <tr style="height:30px;">
             <td style="text-align:center;">${i + 1}</td>
-            <td><b>${esc(r.name)}</b></td>
-            <td>${esc(r.designation)}</td>
-            <td style="text-align:center;">${esc(r.room)}</td>
-            <td style="text-align:center;">${r.seats !== "" ? esc(r.seats) : ""}</td>
-            <td style="width:135px;"></td>
+            <td></td>
+            <td></td>
+            <td style="text-align:center;"></td>
+            <td style="text-align:center;"></td>
+            <td></td>
           </tr>
-        `).join("")
-      : `<tr><td colspan="6" style="text-align:center;color:#64748b;">No shift staff assigned for ${esc(fmtDate(activeDate))} (${esc(activeShift)}).</td></tr>`;
+        `;
+      }
+      return `
+        <tr style="height:30px;">
+          <td style="text-align:center;">${i + 1}</td>
+          <td>${esc(r.name)}</td>
+          <td>${esc(r.designation)}</td>
+          <td style="text-align:center;">${esc(r.room || "On Duty")}</td>
+          <td style="text-align:center;">${r.seats !== "" ? esc(r.seats) : ""}</td>
+          <td></td>
+        </tr>
+      `;
+    }).join("");
 
     return `
-      <div style="display:flex;justify-content:space-between;font-size:11px;font-weight:bold;">
-        <span>Form No. Ec-2(3)</span>
-        <span>L-916-80,000-M.D.U. Press _CTP</span>
-      </div>
-      <div style="text-align:center;font-weight:bold;font-size:17px;margin-top:2px;">MAHARSHI DAYANAND UNIVERSITY, ROHTAK</div>
-      <div style="text-align:center;font-size:13px;margin-top:2px;">
-        Daily Attendance Chart for the Supervisory Staff and Service Staff at
-      </div>
-      <div style="text-align:center;font-size:11px;margin:4px 0 10px;">
-        Please prepare three copies (one for AR/DR Conduct, one for Bill, one for Supdt record).
-      </div>
-      <table style="margin-bottom:10px;table-layout:fixed;">
-        <tr>
-          <td style="width:24%;"><b>Examination Centre No.</b></td>
-          <td style="width:26%;"><b>${esc(centre)}</b></td>
-          <td style="width:16%;"><b>Date</b></td>
-          <td style="width:34%;"><b>${esc(fmtDate(activeDate))} (${esc(activeShift)})</b></td>
-        </tr>
-        <tr>
-          <td><b>College</b></td>
-          <td><b>${esc(college)}</b></td>
-          <td><b>Place</b></td>
-          <td><b>${esc(place)}</b></td>
-        </tr>
-      </table>
-      <table style="table-layout:fixed;">
-        <thead>
+      <div class="ec23-sheet">
+        <div class="ec23-press-row">
+          <span>Form No. Ec-2(3)</span>
+          <span>L-916-80,000-M.D.U. Press _CTP</span>
+        </div>
+
+        <div class="ec23-univ">MAHARSHI DAYANAND UNIVERSITY, ROHTAK</div>
+        <div class="ec23-sub">Daily Attendance Chart for the Supervisory Staff and Service Staff at</div>
+
+        <table class="ec23-meta-table">
           <tr>
-            <th style="width:70px;text-align:center;">Serial No.</th>
-            <th>Name</th>
-            <th style="width:155px;">Designation</th>
-            <th style="width:110px;text-align:center;">Room</th>
-            <th style="width:120px;text-align:center;">No. of Candidates</th>
-            <th style="width:135px;text-align:center;">Signature</th>
+            <td class="lbl">Examination Centre No.</td>
+            <td class="val">${esc(centre)}</td>
+            <td class="lbl">College</td>
+            <td class="val">${esc(college)}</td>
           </tr>
-        </thead>
-        <tbody>${bodyHtml}</tbody>
-      </table>
-      <div style="display:flex;justify-content:space-between;margin-top:42px;font-size:13px;font-weight:bold;">
-        <span>Date:</span>
-        <span>Signature of the Center Supdt.</span>
+          <tr>
+            <td class="lbl">Place</td>
+            <td class="val">${esc(place)}</td>
+            <td class="lbl">Date</td>
+            <td class="val">${esc(dispDateShift)}</td>
+          </tr>
+        </table>
+
+        <div class="ec23-note">
+          Please prepare three copies (one for AR/DR Conduct, one for Bill, one for Supdt record).
+        </div>
+
+        <table class="ec23-grid-table">
+          <thead>
+            <tr>
+              <th style="width:74px;text-align:center;">Serial No.</th>
+              <th style="width:24%;">Name</th>
+              <th style="width:18%;">Designation</th>
+              <th style="width:14%;text-align:center;">Room</th>
+              <th style="width:16%;text-align:center;">No. of Candidates</th>
+              <th style="width:16%;text-align:center;">Signature</th>
+            </tr>
+          </thead>
+          <tbody>${bodyHtml}</tbody>
+        </table>
+
+        <div class="ec23-footer">
+          <span>Date:</span>
+          <span>Signature of the Center Supdt.</span>
+        </div>
       </div>
     `;
   }
@@ -695,10 +722,19 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
   function openPrint(title, bodyHtml) {
     const w = window.open("", "_blank");
     w.document.write(`<!DOCTYPE html><html><head><title>${esc(title)}</title><style>
-      @page { size: A4 portrait; margin: 12mm 14mm; }
-      body { font-family: "Times New Roman", Times, serif; color: #000; margin: 0; padding: 2mm 4mm; }
-      table { width: 100%; border-collapse: collapse; font-size: 12px; table-layout: fixed; }
-      th, td { border: 1px solid #000; padding: 6px; text-align: left; }
+      @page { size: A4 portrait; margin: 14mm 16mm; }
+      body { font-family: "Times New Roman", Times, serif; color: #000; margin: 0; background: #fff; }
+      .ec23-sheet { width: 100%; }
+      .ec23-press-row { display: flex; justify-content: space-between; font-size: 11px; margin-bottom: 4px; }
+      .ec23-univ { text-align: center; font-weight: 700; font-size: 17px; letter-spacing: 0.4px; }
+      .ec23-sub { text-align: center; font-size: 13px; margin: 4px 0 10px; }
+      .ec23-note { text-align: center; font-size: 11px; margin: 6px 0 10px; }
+      .ec23-meta-table, .ec23-grid-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12.5px; }
+      .ec23-meta-table td, .ec23-grid-table th, .ec23-grid-table td { border: 1.2px solid #000; padding: 6px 8px; word-wrap: break-word; }
+      .ec23-meta-table .lbl { font-weight: 700; width: 22%; background: #fafafa; }
+      .ec23-meta-table .val { width: 28%; }
+      .ec23-grid-table th { background: #f3f4f6; font-weight: 700; }
+      .ec23-footer { display: flex; justify-content: space-between; margin-top: 44px; font-size: 13px; font-weight: 700; }
       .slip { border: 1.5px solid #000; padding: 12px; margin-bottom: 12px; page-break-inside: avoid; }
     </style></head><body>${bodyHtml}<script>setTimeout(()=>window.print(),250)<\/script></body></html>`);
     w.document.close();
