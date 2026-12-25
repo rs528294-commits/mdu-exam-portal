@@ -4,7 +4,7 @@ import {
   saveAllMemoCodesForShift,
   clearMemoShift
 } from "../services/memo.service.js";
-import { loadExamDayStudents, normalizeDateISO, normCode } from "../services/seating.service.js";
+import { loadExamDayStudents, normalizeDateISO } from "../services/seating.service.js";
 import {
   subscribeFrameLocks,
   saveFrameModuleLock,
@@ -24,6 +24,10 @@ function esc(v) {
 function fmtDate(iso) {
   const p = String(iso || "").split("-");
   return p.length === 3 && p[0].length === 4 ? `${p[2]}-${p[1]}-${p[0]}` : iso || "";
+}
+
+function normRoll(r) {
+  return String(r ?? "").trim().replace(/^0+/, "");
 }
 
 function numberToWords(num) {
@@ -134,7 +138,6 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
   const isGlobalLocked = () => Boolean(frameLocks?.memo?.locked);
   const isCodeLocked = (code) => isGlobalLocked() || Boolean(codeLocks?.[normalizeQpid(code)]?.locked);
 
-  // Load saved local proforma meta
   const placeEl = container.querySelector("#memoPlace");
   const offNameEl = container.querySelector("#memoOfficerName");
   const offMobEl = container.querySelector("#memoOfficerMobile");
@@ -337,8 +340,8 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
 
   function buildProformaHtml(entries) {
     const prof = window.mduPortal?.getProfile() || {};
-    const college = prof.collegeName || username;
-    const centre = prof.centreCode || "";
+    const college = prof.collegeName || "GOVT. COLLEGE SAMPLA";
+    const centre = prof.centreCode || "819";
     const dispDate = fmtDate(activeDate);
     const officer = offNameEl.value.trim();
     const mob = offMobEl.value.trim();
@@ -346,10 +349,10 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
 
     const rowsHtml = Array.from({ length: totalRows }, (_, i) => {
       const it = entries[i];
-      return `<tr style="height:34px;">
+      return `<tr style="height:36px;">
         <td style="border:1.5px solid #000;font-weight:bold;">${i + 1}.</td>
         <td style="border:1.5px solid #000;font-weight:bold;">${it ? esc(dispDate) : ""}</td>
-        <td colspan="2" style="border:1.5px solid #000;font-weight:bold;">${it ? esc(it.className) : ""}</td>
+        <td colspan="2" style="border:1.5px solid #000;font-weight:bold;padding:3px 6px;">${it ? esc(it.className) : ""}</td>
         <td style="border:1.5px solid #000;font-weight:bold;">${it ? esc(centre) : ""}</td>
         <td style="border:1.5px solid #000;font-weight:bold;">${it ? esc(activeShift) : ""}</td>
         <td style="border:1.5px solid #000;font-weight:bold;">${it ? esc(it.qpid) : ""}</td>
@@ -358,22 +361,32 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
     }).join("");
 
     return `
-      <div class="memo-sheet" style="font-family:'Times New Roman',serif;color:#000;padding:18px 22px;background:#fff;border:1px solid #000;page-break-after:always;">
-        <table style="width:100%;border-collapse:collapse;font-size:13px;text-align:center;">
+      <div class="memo-sheet" style="font-family:'Times New Roman',Times,serif;color:#000;padding:20px 25px;background:#fff;page-break-after:always;">
+        <table style="width:100%;border-collapse:collapse;font-size:13.5px;text-align:center;">
           <thead>
-            <tr><th colspan="8" style="border:1.5px solid #000;padding:7px;font-size:17px;">PROFORMA</th></tr>
+            <tr><th colspan="8" style="border:1.5px solid #000;padding:8px;font-size:18px;letter-spacing:1px;">PROFORMA</th></tr>
             <tr>
-              <th colspan="3" style="border:1.5px solid #000;padding:7px;text-align:left;">Centre: ${esc(college)} (${esc(centre)})</th>
-              <th colspan="5" style="border:1.5px solid #000;padding:7px;text-align:left;">Supdt./Clerk: ${esc(officer)}<br>Mob: ${esc(mob)}</th>
+              <th colspan="3" style="border:1.5px solid #000;padding:8px 10px;text-align:left;vertical-align:top;width:38%;">
+                Name of Examination Centre :-<br><span style="font-size:14px;">${esc(college)} (Centre ${esc(centre)})</span>
+              </th>
+              <th colspan="5" style="border:1.5px solid #000;padding:8px 10px;text-align:left;vertical-align:top;width:62%;">
+                Name/Mobile No. of Centre Supdt. / Clerk: ${esc(officer)}<br>
+                <span style="display:inline-block;margin-left:110px;">Mob. No:- ${esc(mob)}</span>
+              </th>
             </tr>
-            <tr>
-              <th style="border:1.5px solid #000;">Sr.</th><th style="border:1.5px solid #000;">Date</th><th colspan="2" style="border:1.5px solid #000;">Class</th>
-              <th style="border:1.5px solid #000;">Centre</th><th style="border:1.5px solid #000;">Shift</th><th style="border:1.5px solid #000;">QPID</th><th style="border:1.5px solid #000;">Answer Books</th>
+            <tr style="background:#f5f5f5;">
+              <th style="border:1.5px solid #000;padding:6px 4px;width:7%;">Sr. No.</th>
+              <th style="border:1.5px solid #000;padding:6px 4px;width:15%;">Date of Examination</th>
+              <th colspan="2" style="border:1.5px solid #000;padding:6px 4px;width:28%;">Class Name</th>
+              <th style="border:1.5px solid #000;padding:6px 4px;width:10%;">Centre No.</th>
+              <th style="border:1.5px solid #000;padding:6px 4px;width:14%;">Morning/Evening</th>
+              <th style="border:1.5px solid #000;padding:6px 4px;width:12%;">QPID</th>
+              <th style="border:1.5px solid #000;padding:6px 4px;width:14%;">No. of Answer Books</th>
             </tr>
           </thead>
           <tbody>${rowsHtml}</tbody>
         </table>
-        <div style="text-align:right;margin-top:45px;font-weight:bold;">Centre Superintendent</div>
+        <div style="text-align:right;margin-top:65px;padding-right:15px;font-size:15px;font-weight:bold;">Centre Superintendent</div>
       </div>
     `;
   }
@@ -381,8 +394,8 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
   function buildMemosHtml() {
     if (!dayData.students.length) return "";
     const prof = window.mduPortal?.getProfile() || {};
-    const college = prof.collegeName || username;
-    const centre = prof.centreCode || "";
+    const college = prof.collegeName || "GOVT. COLLEGE SAMPLA";
+    const centre = prof.centreCode || "819";
     const dispDate = fmtDate(activeDate);
     const place = placeEl.value.trim() || "Sampla";
     const codes = filterCode === "ALL" ? [...new Set(dayData.students.map((s) => normalizeQpid(s.code)))] : [filterCode];
@@ -399,24 +412,54 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
       const umc = list.filter((s) => umcMap[mKey(s.roll, code)] === true);
 
       const page = (desp, abs, str, isUmcPage) => `
-        <div class="memo-sheet" style="font-family:'Times New Roman',serif;color:#000;padding:18px 24px;background:#fff;border:1px solid #000;margin-bottom:14px;position:relative;overflow:hidden;page-break-after:always;">
-          ${isUmcPage ? `<div style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%) rotate(-32deg);font-size:130px;font-weight:900;color:rgba(0,0,0,0.12);pointer-events:none;">UMC</div>` : ""}
-          <h3 style="text-align:center;margin:0;">MAHARSHI DAYANAND UNIVERSITY ROHTAK</h3>
-          <div style="text-align:center;font-weight:bold;text-decoration:underline;margin:6px 0;">MEMO FOR SECRECY OFFICE</div>
-          <div style="font-size:13px;margin:8px 0;">
-            <b>Class:</b> ${esc(cls)} &nbsp;|&nbsp; <b>Subject:</b> ${esc(subj)} &nbsp;|&nbsp; <b>QPID:</b> ${esc(code)}<br>
-            <b>Station:</b> ${esc(place)} &nbsp;|&nbsp; <b>Building:</b> ${esc(college)} &nbsp;|&nbsp; <b>Centre:</b> ${esc(centre)} &nbsp;|&nbsp; <b>Dated:</b> ${esc(dispDate)} (${esc(activeShift)})
+        <div class="memo-sheet" style="font-family:'Times New Roman',Times,serif;color:#000;page-break-after:always;font-size:14px;padding:15px 25px;position:relative;overflow:hidden;background:#fff;margin-bottom:14px;border:1px solid #cbd5e1;">
+          ${isUmcPage ? `<div style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%) rotate(-32deg);font-size:140px;font-weight:900;color:rgba(0,0,0,0.12);letter-spacing:18px;pointer-events:none;">UMC</div>` : ""}
+          <h3 style="text-align:center;font-weight:bold;margin:0;font-size:20px;">MAHARSHI DAYANAND UNIVERSITY ROHTAK</h3>
+          <p style="text-align:center;font-weight:bold;margin:0;font-size:11px;">(A State University established under Haryana Act No. 25 of 1975)<br>NAAC Accredited 'A+' Grade</p>
+          <h5 style="text-align:center;font-weight:bold;margin:6px 0;font-size:15px;text-decoration:underline;">MEMO FOR SECRECY OFFICE</h5>
+          <p style="text-align:center;margin:0;font-size:10px;">(To be used for the examinations mentioned against Rule No. 27 of the Book of Instructions for Superintendents)</p>
+          <div style="font-size:11px;margin-top:4px;line-height:1.25;">
+            <b>Note: 1.</b> Superintendents are requested to send this memo slip to the Dy./Asstt. Registrar (Secrecy) packed inside THE PACKET ALONG WITH THE ANSWER-BOOKS.<br>
+            <b>2.</b> Please see that the Memo should not be sent separately.
           </div>
-          <div style="margin-top:10px;font-size:13px;">
-            <b>Despatched Roll Nos.:</b>
-            <div style="border-bottom:1px dashed #000;padding:4px 0;font-weight:bold;">${desp.map((x) => esc(x.roll)).join(", ") || "None"}</div>
-            <div style="margin-top:6px;"><b>Total Despatched:</b> ${desp.length} (${numberToWords(desp.length)} Only)</div>
-            <div style="margin-top:8px;"><b>Absentee Roll Nos.:</b>
-            <div style="border-bottom:1px dashed #000;padding:4px 0;font-weight:bold;">${abs.map((x) => esc(x.roll)).join(", ") || "None"}</div>
-            <div style="margin-top:6px;"><b>Total Absentees:</b> ${abs.length} (${numberToWords(abs.length)} Only)</div>
-            <div style="margin-top:8px;"><b>Stray Roll Nos.:</b> ${str.map((x) => esc(x.roll)).join(", ") || "None"} (Total: ${str.length})</div>
+          <table style="width:100%;margin-top:8px;font-size:13px;border-collapse:collapse;line-height:2.1;">
+            <tr>
+              <td colspan="4"><span style="border-bottom:1px solid #000;display:inline-block;width:100%;font-weight:bold;text-align:center;">${esc(cls)}</span></td>
+              <td style="text-align:center;width:18%;">Examination/Subject</td>
+              <td colspan="3"><span style="border-bottom:1px solid #000;display:inline-block;width:100%;font-weight:bold;text-align:center;">${esc(subj)}</span></td>
+              <td style="text-align:right;width:6%;">Paper</td>
+              <td style="width:12%;"><span style="border-bottom:1px solid #000;display:inline-block;width:100%;font-weight:bold;text-align:center;">${esc(code)}</span></td>
+            </tr>
+            <tr>
+              <td style="width:8%;">Station</td>
+              <td colspan="3"><span style="border-bottom:1px solid #000;display:inline-block;width:100%;font-weight:bold;text-align:center;">${esc(place)}</span></td>
+              <td style="text-align:center;">Name of the Building</td>
+              <td colspan="5"><span style="border-bottom:1px solid #000;display:inline-block;width:100%;font-weight:bold;text-align:center;font-size:12px;">${esc(college)}</span></td>
+            </tr>
+            <tr>
+              <td>Centre No.</td>
+              <td colspan="2"><span style="border-bottom:1px solid #000;display:inline-block;width:100%;font-weight:bold;text-align:center;">${esc(centre)}</span></td>
+              <td style="text-align:right;width:8%;">Dated</td>
+              <td colspan="6"><span style="border-bottom:1px solid #000;display:inline-block;width:100%;font-weight:bold;text-align:center;">${esc(dispDate)} (${esc(activeShift)})</span></td>
+            </tr>
+          </table>
+          <div style="margin-top:12px;font-size:13px;">
+            <div style="font-weight:bold;">Roll Nos. of the candidates whose Answer-books have been despatched :-</div>
+            <div style="line-height:1.7;text-decoration:underline;text-decoration-style:dashed;min-height:85px;font-weight:bold;font-size:11pt;">${desp.map((x) => esc(x.roll)).join(", ") || "None"}</div>
           </div>
-          <div style="text-align:right;margin-top:36px;font-weight:bold;">(Signature of the Superintendent)</div>
+          <div style="margin-top:8px;font-size:13px;line-height:1.8;">
+            <div><span>Total No. of Answer-books despatched</span> <span style="display:inline-block;font-weight:bold;text-align:center;width:35%;border-bottom:1px solid #000;">${desp.length} (${numberToWords(desp.length)} Only)</span></div>
+            <div style="font-weight:bold;margin-top:4px;">Roll Nos. of Absentee:</div>
+            <div style="line-height:1.6;font-weight:bold;min-height:24px;text-decoration:underline;text-decoration-style:dashed;font-size:11pt;">${abs.map((x) => esc(x.roll)).join(", ") || "None"}</div>
+            <div><span>Total No. of absentees:</span> <span style="display:inline-block;font-weight:bold;text-align:center;width:40%;border-bottom:1px solid #000;">${abs.length} (${numberToWords(abs.length)} Only)</span></div>
+            <div><span>Roll Nos. of candidates whose Answer-books have been sent as stray</span> <span style="display:inline-block;font-weight:bold;text-align:center;width:32%;border-bottom:1px solid #000;">${str.map((x) => esc(x.roll)).join(", ") || "None"}</span></div>
+            <div><span>Total of Stray Answer-Books:</span> <span style="display:inline-block;font-weight:bold;text-align:center;width:40%;border-bottom:1px solid #000;">${str.length} (${numberToWords(str.length)} Only)</span></div>
+          </div>
+          <div style="text-align:right;margin-top:26px;font-weight:bold;font-size:13px;">(Signature of the Superintendent)</div>
+          <div style="margin-top:14px;font-size:10px;line-height:1.25;border-top:1px solid #000;padding-top:3px;">
+            <b>Note:</b> In case any mistake is found by the Secrecy Section for wrong entry, Rs.1/- per error will be deducted from the remuneration of the Superintendent.<br>
+            Superintendents should satisfy themselves that the Roll Nos. mentioned here tally with those given on Answer-Books.
+          </div>
         </div>
       `;
 
@@ -436,7 +479,7 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
   function openPrintWindow(html) {
     if (!html) return setErr("Load data first.");
     const w = window.open("", "_blank");
-    w.document.write(`<!DOCTYPE html><html><head><title>MDU Memo</title><style>@page{size:A4 portrait;margin:8mm;}body{margin:0;}</style></head><body>${html}<script>setTimeout(()=>window.print(),250)<\/script></body></html>`);
+    w.document.write(`<!DOCTYPE html><html><head><title>MDU Memo</title><style>@page{size:A4 portrait;margin:6mm;}body{margin:0;}</style></head><body>${html}<script>setTimeout(()=>window.print(),250)<\/script></body></html>`);
     w.document.close();
   }
 
@@ -484,7 +527,7 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
     const aoa = [
       ["PROFORMA"],
       ["Sr. No.", "Date", "Class Name", "Centre No.", "Shift", "QPID", "Answer Books"],
-      ...entries.map((e, i) => [i + 1, fmtDate(activeDate), e.className, window.mduPortal?.getProfile()?.centreCode || "", activeShift, e.qpid, e.answerBooksDisplay])
+      ...entries.map((e, i) => [i + 1, fmtDate(activeDate), e.className, window.mduPortal?.getProfile()?.centreCode || "819", activeShift, e.qpid, e.answerBooksDisplay])
     ];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), "PROFORMA");
@@ -506,16 +549,29 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
 
     unsubMemo = subscribeMemoShift(activeDate, activeShift, ({ statesByCode, savedCodes: codes }) => {
       if (destroyed) return;
-      savedCodes = new Set(codes || []);
+      savedCodes = new Set((codes || []).map((c) => normalizeQpid(c)));
+
+      const normStatesByCode = {};
+      Object.entries(statesByCode || {}).forEach(([c, rollMap]) => {
+        const cleanCode = normalizeQpid(c);
+        normStatesByCode[cleanCode] = {};
+        Object.entries(rollMap || {}).forEach(([r, st]) => {
+          normStatesByCode[cleanCode][String(r).trim()] = st;
+          normStatesByCode[cleanCode][normRoll(r)] = st;
+        });
+      });
+
       dayData.students.forEach((s) => {
         const code = normalizeQpid(s.code);
-        const st = statesByCode?.[code]?.[s.roll];
+        const rm = normStatesByCode[code] || {};
+        const st = rm[String(s.roll).trim()] || rm[normRoll(s.roll)];
         const k = mKey(s.roll, code);
         statusMap[k] = st?.status === "A" ? "A" : "P";
         strayMap[k] = Boolean(st?.isStray);
         umcMap[k] = Boolean(st?.isUmc);
         extraMap[k] = Boolean(st?.hasExtraSheet);
       });
+
       if (savedCodes.size > 0) {
         container.querySelector("#memoSavedBanner").classList.remove("hidden");
         container.querySelector("#memoSavedText").textContent = `📂 Saved Memo loaded (${savedCodes.size} QPID).`;
