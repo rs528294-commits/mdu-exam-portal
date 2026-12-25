@@ -6,7 +6,8 @@ import {
   saveDutyAssignment,
   deleteDutyAssignment,
   clearDutyShift,
-  listStaffMasterRecords
+  listStaffMasterRecords,
+  importLegacyDutyAndLocksFromWorkbook
 } from "../services/duty.service.js";
 import { loadEffectiveRoomsForFrame, normalizeDateISO } from "../services/seating.service.js";
 import { subscribeCenterSection } from "../services/center-db.service.js";
@@ -71,6 +72,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
   let centreSupdt = "";
   let deputySupdt = "";
   let rowDrafts = {};
+  let pendingDutyWb = null;
 
   let unsubStaff = null;
   let unsubSeating = null;
@@ -136,6 +138,17 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       </div>
     </div>
 
+    <div class="subbox row" style="justify-content:space-between;">
+      <div class="row">
+        <label class="small fw-bold">Legacy Excel Duty Backfill (.xlsx):
+          <input type="file" id="dutyLegacyFile" accept=".xlsx,.xls" />
+        </label>
+        <button type="button" id="dutyPreviewLegacyBtn" class="ghost">Preview Import</button>
+        <button type="button" id="dutyApplyLegacyBtn" class="secondary" disabled>Import Duty &amp; Locks</button>
+      </div>
+      <span id="dutyLegacySummary" class="small"></span>
+    </div>
+
     <div id="dutyErr" class="err"></div>
     <div id="dutyOk" class="ok"></div>
 
@@ -178,11 +191,57 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
   const chiefSel = container.querySelector("#dutyChiefSelect");
   const centreSel = container.querySelector("#dutyCentreSelect");
   const deputySel = container.querySelector("#dutyDeputySelect");
+  const dutyLegacyFileEl = container.querySelector("#dutyLegacyFile");
+  const dutyLegacySumEl = container.querySelector("#dutyLegacySummary");
+  const dutyApplyLegacyBtn = container.querySelector("#dutyApplyLegacyBtn");
 
   try { placeEl.value = localStorage.getItem(placeKey()) || "Sampla"; } catch (_) {}
   placeEl.addEventListener("input", () => {
     try { localStorage.setItem(placeKey(), placeEl.value.trim() || "Sampla"); } catch (_) {}
     renderOfficialPreview();
+  });
+
+  container.querySelector("#dutyPreviewLegacyBtn").addEventListener("click", () => {
+    const file = dutyLegacyFileEl.files?.[0];
+    if (!file) return setErr("Pehle legacy Excel file chunein.");
+    if (typeof window.XLSX === "undefined") return setErr("SheetJS (XLSX) load nahi hui.");
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      try {
+        const wb = window.XLSX.read(new Uint8Array(ev.target.result), { type: "array" });
+        const targetUser = String(username || "").trim().toLowerCase();
+        const matchUser = (row) => {
+          const ru = String(row?.Username ?? row?.username ?? "").trim().toLowerCase();
+          return !targetUser || !ru || ru === targetUser;
+        };
+        const dRows = wb.Sheets.Duty_State_Store ? window.XLSX.utils.sheet_to_json(wb.Sheets.Duty_State_Store).filter(matchUser) : [];
+        const lRows = wb.Sheets.Locks_Master
+          ? window.XLSX.utils.sheet_to_json(wb.Sheets.Locks_Master).filter((r) => matchUser(r) && String(r.ModuleKey ?? "").toLowerCase() === "duty")
+          : [];
+        pendingDutyWb = wb;
+        dutyApplyLegacyBtn.disabled = false;
+        dutyLegacySumEl.textContent = `Preview (${username || "all"}): Duty rows ${dRows.length}, Duty locks ${lRows.length}`;
+        setOk("Dry-run ready. 'Import Duty & Locks' dabayein.");
+      } catch (e) {
+        pendingDutyWb = null;
+        dutyApplyLegacyBtn.disabled = true;
+        setErr(e.message || "Excel read failed.");
+      }
+    };
+    reader.readAsArrayBuffer(file);
+  });
+
+  dutyApplyLegacyBtn.addEventListener("click", async () => {
+    if (!pendingDutyWb) return setErr("Pehle Preview Import karein.");
+    try {
+      const res = await importLegacyDutyAndLocksFromWorkbook(pendingDutyWb, username);
+      dutyApplyLegacyBtn.disabled = true;
+      pendingDutyWb = null;
+      dutyLegacyFileEl.value = "";
+      setOk(`Imported: ${res.dutyImported} duties, ${res.locksImported} duty locks (${res.framesWithSeating} seating frames synced).`);
+    } catch (e) {
+      setErr(e.message || "Import failed.");
+    }
   });
 
   function mergeDisplayStaffList() {
