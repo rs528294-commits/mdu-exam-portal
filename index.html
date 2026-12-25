@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MDU Exam Portal</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 0; background: #f4f6f9; color: #1f2937; }
+    .wrap { max-width: 960px; margin: 32px auto; padding: 0 16px; }
+    .card { background: #fff; border-radius: 10px; padding: 20px; box-shadow: 0 2px 10px rgba(0,0,0,0.06); margin-bottom: 16px; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    input, button { padding: 10px 12px; border-radius: 8px; border: 1px solid #cbd5e1; font-size: 14px; }
+    button { background: #0f766e; color: #fff; border: none; cursor: pointer; font-weight: 600; }
+    button.secondary { background: #475569; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-top: 14px; }
+    .stat { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; }
+    .stat b { display: block; font-size: 22px; color: #0f766e; }
+    .err { color: #b91c1c; margin-top: 8px; font-size: 13px; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div id="loginCard" class="card">
+      <h2>MDU Exam Portal — Login</h2>
+      <form id="loginForm" class="row">
+        <input id="username" type="text" placeholder="Username (pawan / gckharkhoda)" required />
+        <input id="password" type="password" placeholder="Password" required />
+        <button type="submit">Login</button>
+      </form>
+      <div id="loginError" class="err"></div>
+    </div>
+
+    <div id="appCard" class="card hidden">
+      <div class="row" style="justify-content: space-between;">
+        <div>
+          <h2 id="collegeTitle" style="margin: 0;"></h2>
+          <small id="centerMeta"></small>
+        </div>
+        <button id="logoutBtn" class="secondary" type="button">Logout</button>
+      </div>
+
+      <div class="stats">
+        <div class="stat"><span id="staffCount"><b>0</b></span>Staff Master</div>
+        <div class="stat"><span id="roomsCount"><b>0</b></span>Rooms Master</div>
+        <div class="stat"><span id="scheduleCount"><b>0</b></span>Exam Schedule</div>
+        <div class="stat"><span id="studentsCount"><b>0</b></span>Students</div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    import { loginCenter, logoutCenter, watchAuth } from "./auth/auth.service.js";
+    import { loadMastersSummary } from "./services/masters.service.js";
+
+    const loginCard = document.getElementById("loginCard");
+    const appCard = document.getElementById("appCard");
+    const loginForm = document.getElementById("loginForm");
+    const loginError = document.getElementById("loginError");
+
+    loginForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      loginError.textContent = "";
+      try {
+        await loginCenter(
+          document.getElementById("username").value.trim(),
+          document.getElementById("password").value
+        );
+      } catch (err) {
+        loginError.textContent = err.message || "Login failed";
+      }
+    });
+
+    document.getElementById("logoutBtn").addEventListener("click", () => logoutCenter());
+
+    watchAuth(async (profile) => {
+      if (!profile) {
+        appCard.classList.add("hidden");
+        loginCard.classList.remove("hidden");
+        return;
+      }
+      loginCard.classList.add("hidden");
+      appCard.classList.remove("hidden");
+
+      document.getElementById("collegeTitle").textContent = profile.collegeName || profile.username;
+      document.getElementById("centerMeta").textContent =
+        `User: ${profile.username} | Centre Code: ${profile.centreCode || "-"}`;
+
+      const summary = await loadMastersSummary(profile.username);
+      document.getElementById("staffCount").innerHTML = `<b>${summary.staff}</b>`;
+      document.getElementById("roomsCount").innerHTML = `<b>${summary.rooms}</b>`;
+      document.getElementById("scheduleCount").innerHTML = `<b>${summary.schedule}</b>`;
+      document.getElementById("studentsCount").innerHTML = `<b>${summary.students}</b>`;
+    });
+  </script>
+</body>
+</html>
