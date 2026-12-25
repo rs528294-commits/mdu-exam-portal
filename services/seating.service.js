@@ -6,7 +6,7 @@ import {
   subscribeCenterSection
 } from "./center-db.service.js";
 import { getEffectiveRoomsForShift } from "./rooms.service.js";
-import { frameKey, normShift } from "./master-control.service.js";
+import { frameKey, normShift, normalizeQpid } from "./master-control.service.js";
 
 function toList(obj = {}) {
   return Object.entries(obj || {}).map(([id, data]) => ({
@@ -31,7 +31,7 @@ export function normalizeDateISO(raw) {
 }
 
 export function normCode(val) {
-  return String(val ?? "").replace(/\.0$/, "").replace(/[^0-9A-Za-z_-]/g, "").trim();
+  return normalizeQpid(val);
 }
 
 export function seatPairKey(roll, code) {
