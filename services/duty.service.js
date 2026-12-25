@@ -14,6 +14,17 @@ function toList(obj = {}) {
   }));
 }
 
+function normUser(u) {
+  return String(u ?? "").trim().toLowerCase();
+}
+
+function toTruthyLock(v) {
+  if (v === true || v === 1) return true;
+  if (!v) return false;
+  const s = String(v).trim().toLowerCase();
+  return s === "true" || s === "1" || s === "yes" || s === "y" || s === "locked";
+}
+
 export function normRoomKey(r) {
   return String(r ?? "")
     .trim()
@@ -50,12 +61,11 @@ function extractSeatingRecords(payload) {
   if (payload.records && typeof payload.records === "object") {
     return Object.values(payload.records);
   }
-  // Fallback if rooms are stored directly under payload
   const out = [];
   Object.entries(payload).forEach(([k, v]) => {
     if (["username", "date", "shift", "updatedAt", "roomCopiesMap"].includes(k)) return;
     if (Array.isArray(v)) out.push(...v);
-    else if (v && typeof v === "object" && (v.roll || v.RollNo || v.room)) out.push(v);
+    else if (v && typeof v === "object" && (v.roll || v.RollNo || v.RollNumber || v.room || v.RoomNo)) out.push(v);
   });
   return out;
 }
@@ -66,8 +76,12 @@ export function buildSeatingRoomSummary(seatingPayload) {
 
   records.forEach((rec) => {
     if (!rec || typeof rec !== "object") return;
-    const room = String(rec.room ?? rec.RoomNo ?? rec["Room No"] ?? rec.roomName ?? "").trim();
-    const roll = String(rec.roll ?? rec.RollNumber ?? rec["Roll No"] ?? rec.Roll ?? "").trim();
+    const room = String(
+      rec.room ?? rec.RoomNo ?? rec["Room No"] ?? rec.roomName ?? rec.RoomAssigned ?? ""
+    ).trim();
+    const roll = String(
+      rec.roll ?? rec.RollNumber ?? rec.RollNo ?? rec["Roll No"] ?? rec.Roll ?? ""
+    ).trim();
     const code = normalizeQpid(rec.code ?? rec.PaperCode ?? rec["Paper Code"] ?? "");
     if (!room) return;
 
@@ -115,11 +129,31 @@ export function buildSeatingRoomSummary(seatingPayload) {
   return { byRoom: byRoomMap, totalCandidates };
 }
 
+function collectLegacySeatingRows(legacyStore, iso, shiftNorm) {
+  if (!legacyStore || typeof legacyStore !== "object") return [];
+  const rows = [];
+  Object.values(legacyStore).forEach((row) => {
+    if (!row || typeof row !== "object") return;
+    const rDate = normalizeDateISO(row.Date ?? row["Exam Date"] ?? row.date ?? "");
+    const rShift = normShift(row.Shift ?? row.shift ?? "Morning");
+    if (iso && rDate && rDate !== iso) return;
+    if (shiftNorm && rShift && rShift !== shiftNorm) return;
+    rows.push({
+      room: row.RoomNo ?? row["Room No"] ?? row.room ?? "",
+      roll: row.RollNumber ?? row.RollNo ?? row.roll ?? "",
+      code: row.PaperCode ?? row["Paper Code"] ?? row.code ?? "",
+      course: row.Course ?? row.course ?? ""
+    });
+  });
+  return rows;
+}
+
 export function subscribeSeatingSummaryForFrame(date, shift, callback) {
   const iso = normalizeDateISO(date);
   const shiftNorm = normShift(shift);
   const variants = frameKeyVariants(iso, shiftNorm);
   let rootPlans = null;
+  let legacySeatingStore = null;
 
   const emit = () => {
     let bestPayload = null;
@@ -140,26 +174,55 @@ export function subscribeSeatingSummaryForFrame(date, shift, callback) {
         }
       }
     }
-    callback(buildSeatingRoomSummary(bestPayload));
+
+    const primarySummary = buildSeatingRoomSummary(bestPayload);
+    if (primarySummary.totalCandidates > 0) {
+      callback(primarySummary);
+      return;
+    }
+
+    const legacyRows = collectLegacySeatingRows(legacySeatingStore, iso, shiftNorm);
+    callback(buildSeatingRoomSummary({ records: legacyRows }));
   };
 
-  const unsub = subscribeCenterSection("seatingPlans", (raw) => {
+  const unsubPlans = subscribeCenterSection("seatingPlans", (raw) => {
     rootPlans = raw || null;
     emit();
   });
 
-  return () => unsub?.();
+  const unsubLegacy = subscribeCenterSection("Seating_State_Store", (raw) => {
+    legacySeatingStore = raw || null;
+    emit();
+  });
+
+  return () => {
+    unsubPlans?.();
+    unsubLegacy?.();
+  };
 }
 
 function normalizeDutyRecord(id, raw, fallbackDate, fallbackShift) {
   const room = String(
-    raw?.room ?? raw?.RoomNo ?? raw?.["Room No"] ?? raw?.roomName ?? raw?.DutyArea ?? ""
+    raw?.RoomAssigned ??
+      raw?.room ??
+      raw?.RoomNo ??
+      raw?.["Room No"] ??
+      raw?.roomName ??
+      raw?.DutyArea ??
+      ""
   ).trim();
   const role = String(
-    raw?.role ?? raw?.Role ?? raw?.effectiveRole ?? raw?.Designation ?? raw?.designation ?? "Assistant"
+    raw?.EffectiveRole ??
+      raw?.role ??
+      raw?.Role ??
+      raw?.effectiveRole ??
+      raw?.BaseDesignation ??
+      raw?.Designation ??
+      raw?.designation ??
+      "Assistant"
   ).trim();
   const staffName = String(
-    raw?.staffName ?? raw?.StaffName ?? raw?.Name ?? raw?.name ?? ""
+    raw?.StaffName ?? raw?.staffName ?? raw?.Name ?? raw?.name ?? ""
   ).trim();
   const beneficiaryId = String(
     raw?.beneficiaryId ?? raw?.BeneficiaryID ?? raw?.["Beneficiary ID"] ?? raw?.benId ?? ""
@@ -167,7 +230,16 @@ function normalizeDutyRecord(id, raw, fallbackDate, fallbackShift) {
     .trim()
     .toUpperCase();
   const rollRange = String(raw?.rollRange ?? raw?.RollRange ?? raw?.["Roll Range"] ?? "").trim();
-  const seats = Number(raw?.seats ?? raw?.Seats ?? raw?.Strength ?? raw?.allotted ?? raw?.candidates ?? 0) || 0;
+  const seats =
+    Number(
+      raw?.ShiftStrength ??
+        raw?.seats ??
+        raw?.Seats ??
+        raw?.Strength ??
+        raw?.allotted ??
+        raw?.candidates ??
+        0
+    ) || 0;
   const codes = Array.isArray(raw?.codes)
     ? raw.codes.map(normalizeQpid).filter(Boolean)
     : String(raw?.codes ?? raw?.QPIDs ?? "")
@@ -177,6 +249,7 @@ function normalizeDutyRecord(id, raw, fallbackDate, fallbackShift) {
 
   return {
     id: String(id || `${role}_${room || "center"}_${staffName}`).replace(/[.#$/\[\]]/g, "_"),
+    username: String(raw?.Username ?? raw?.username ?? "").trim(),
     date: normalizeDateISO(raw?.date ?? raw?.["Exam Date"] ?? raw?.Date ?? fallbackDate),
     shift: normShift(raw?.shift ?? raw?.Shift ?? fallbackShift),
     room,
@@ -186,17 +259,18 @@ function normalizeDutyRecord(id, raw, fallbackDate, fallbackShift) {
     rollRange,
     seats,
     codes,
-    updatedAt: String(raw?.updatedAt || "")
+    updatedAt: String(raw?.updatedAt ?? raw?.UpdatedAt ?? "")
   };
 }
 
 function collectFromNode(node, map, iso, shiftNorm, allowUnmatchedFrame = false) {
   if (!node || typeof node !== "object") return;
-  const entries = node.entries && typeof node.entries === "object"
-    ? node.entries
-    : Array.isArray(node.records)
-      ? Object.fromEntries(node.records.map((r, i) => [`rec_${i}`, r]))
-      : node;
+  const entries =
+    node.entries && typeof node.entries === "object"
+      ? node.entries
+      : Array.isArray(node.records)
+        ? Object.fromEntries(node.records.map((r, i) => [`rec_${i}`, r]))
+        : node;
 
   Object.entries(entries).forEach(([k, row]) => {
     if (["username", "date", "shift", "updatedAt", "records"].includes(k)) return;
@@ -224,15 +298,17 @@ export function subscribeDutyShift(date, shift, callback) {
   const shiftNorm = normShift(shift);
   const variants = new Set(frameKeyVariants(iso, shiftNorm).map((x) => x.toLowerCase()));
 
-  let legacyDutyStore = null;
-  let legacyRosterStore = null;
+  let dutyStateStore = null;
+  let staffDutyStore = null;
+  let dutyRosterStore = null;
   let allDutyRootData = null;
 
   const emit = () => {
     const map = new Map();
 
-    collectFromNode(legacyDutyStore, map, iso, shiftNorm, false);
-    collectFromNode(legacyRosterStore, map, iso, shiftNorm, false);
+    collectFromNode(dutyStateStore, map, iso, shiftNorm, false);
+    collectFromNode(staffDutyStore, map, iso, shiftNorm, false);
+    collectFromNode(dutyRosterStore, map, iso, shiftNorm, false);
 
     if (allDutyRootData && typeof allDutyRootData === "object") {
       Object.entries(allDutyRootData).forEach(([k, node]) => {
@@ -242,21 +318,27 @@ export function subscribeDutyShift(date, shift, callback) {
       });
     }
 
-    const list = [...map.values()].sort((a, b) =>
-      String(a.room || "").localeCompare(String(b.room || ""), undefined, { numeric: true }) ||
-      String(a.role || "").localeCompare(String(b.role || "")) ||
-      String(a.staffName || "").localeCompare(String(b.staffName || ""))
+    const list = [...map.values()].sort(
+      (a, b) =>
+        String(a.room || "").localeCompare(String(b.room || ""), undefined, { numeric: true }) ||
+        String(a.role || "").localeCompare(String(b.role || "")) ||
+        String(a.staffName || "").localeCompare(String(b.staffName || ""))
     );
     callback({ records: list, hasSaved: list.length > 0 });
   };
 
+  const unsubDutyState = subscribeCenterSection("Duty_State_Store", (raw) => {
+    dutyStateStore = raw || null;
+    emit();
+  });
+
   const unsubLegacy1 = subscribeCenterSection("Staff_Duty_Store", (raw) => {
-    legacyDutyStore = raw || null;
+    staffDutyStore = raw || null;
     emit();
   });
 
   const unsubLegacy2 = subscribeCenterSection("Duty_Roster_Store", (raw) => {
-    legacyRosterStore = raw || null;
+    dutyRosterStore = raw || null;
     emit();
   });
 
@@ -266,6 +348,7 @@ export function subscribeDutyShift(date, shift, callback) {
   });
 
   return () => {
+    unsubDutyState?.();
     unsubLegacy1?.();
     unsubLegacy2?.();
     unsubRoot?.();
@@ -277,22 +360,55 @@ export function subscribeDutyLockState(date, shift, callback) {
   const shiftNorm = normShift(shift);
   const variants = new Set(frameKeyVariants(iso, shiftNorm).map((x) => x.toLowerCase()));
 
+  let primaryLocks = null;
+  let legacyLockRows = null;
+
   const checkFlag = (entry) => {
     if (entry === true || entry === 1) return true;
     if (!entry || typeof entry !== "object") return false;
     const v = entry.locked ?? entry.isLocked ?? entry.IsLocked;
-    return v === true || v === 1 || String(v).toLowerCase() === "true" || String(v).toLowerCase() === "yes";
+    return toTruthyLock(v);
   };
 
-  return subscribeCenterSection("locks", (raw) => {
-    if (!raw || typeof raw !== "object") return callback(false);
+  const emit = () => {
     let locked = false;
-    Object.entries(raw).forEach(([k, val]) => {
-      if (!variants.has(String(k).toLowerCase())) return;
-      if (checkFlag(val) || checkFlag(val?.duty)) locked = true;
-    });
+
+    if (primaryLocks && typeof primaryLocks === "object") {
+      Object.entries(primaryLocks).forEach(([k, val]) => {
+        if (!variants.has(String(k).toLowerCase())) return;
+        if (checkFlag(val) || checkFlag(val?.duty)) locked = true;
+      });
+    }
+
+    if (!locked && legacyLockRows && typeof legacyLockRows === "object") {
+      Object.values(legacyLockRows).forEach((row) => {
+        if (!row || typeof row !== "object") return;
+        const rDate = normalizeDateISO(row.Date ?? row["Exam Date"] ?? row.date ?? "");
+        const rShift = normShift(row.Shift ?? row.shift ?? "Morning");
+        const mod = String(row.ModuleKey ?? row.moduleKey ?? "").trim().toLowerCase();
+        if (rDate === iso && rShift === shiftNorm && mod === "duty" && toTruthyLock(row.IsLocked ?? row.locked)) {
+          locked = true;
+        }
+      });
+    }
+
     callback(locked);
+  };
+
+  const unsubPrimary = subscribeCenterSection("locks", (raw) => {
+    primaryLocks = raw || null;
+    emit();
   });
+
+  const unsubLegacy = subscribeCenterSection("Locks_Master", (raw) => {
+    legacyLockRows = raw || null;
+    emit();
+  });
+
+  return () => {
+    unsubPrimary?.();
+    unsubLegacy?.();
+  };
 }
 
 export async function saveDutyAssignment(date, shift, record, username = "") {
@@ -311,7 +427,7 @@ export async function saveDutyAssignment(date, shift, record, username = "") {
     .slice(0, 80);
 
   const clean = {
-    username,
+    username: normUser(username) || username,
     date: iso,
     shift: shiftNorm,
     room,
