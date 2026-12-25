@@ -2,7 +2,6 @@ import { rtdb } from "../config/firebase-config.js";
 import { ref, remove, set } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import {
   getMyCentreCode,
-  readCenterSection,
   subscribeCenterSection
 } from "./center-db.service.js";
 import { frameKey, normShift, normalizeQpid } from "./master-control.service.js";
@@ -17,6 +16,28 @@ function toList(obj = {}) {
 
 function normRoomKey(r) {
   return String(r ?? "").trim().toLowerCase();
+}
+
+function dateKeyVariants(date) {
+  const iso = normalizeDateISO(date);
+  if (!iso) return [];
+  const [y, m, d] = iso.split("-");
+  return [...new Set([iso, `${d}-${m}-${y}`, `${d}/${m}/${y}`])];
+}
+
+function shiftKeyVariants(shift) {
+  const norm = normShift(shift);
+  return [...new Set([norm, norm.toLowerCase(), norm.toUpperCase()])];
+}
+
+function frameKeyVariants(date, shift) {
+  const out = new Set();
+  for (const dk of dateKeyVariants(date)) {
+    for (const sk of shiftKeyVariants(shift)) {
+      out.add(`${dk}_${sk}`);
+    }
+  }
+  return [...out];
 }
 
 export function buildSeatingRoomSummary(seatingPayload) {
@@ -72,16 +93,20 @@ export function buildSeatingRoomSummary(seatingPayload) {
 }
 
 function normalizeDutyRecord(id, raw, fallbackDate, fallbackShift) {
-  const room = String(raw?.room ?? raw?.RoomNo ?? raw?.["Room No"] ?? "").trim();
-  const role = String(raw?.role ?? raw?.Role ?? raw?.Designation ?? raw?.designation ?? "Invigilator").trim();
-  const staffName = String(raw?.staffName ?? raw?.StaffName ?? raw?.Name ?? raw?.name ?? "").trim();
+  const room = String(raw?.room ?? raw?.RoomNo ?? raw?.["Room No"] ?? raw?.roomName ?? "").trim();
+  const role = String(
+    raw?.role ?? raw?.Role ?? raw?.effectiveRole ?? raw?.Designation ?? raw?.designation ?? "Assistant"
+  ).trim();
+  const staffName = String(
+    raw?.staffName ?? raw?.StaffName ?? raw?.Name ?? raw?.name ?? ""
+  ).trim();
   const beneficiaryId = String(
-    raw?.beneficiaryId ?? raw?.BeneficiaryID ?? raw?.["Beneficiary ID"] ?? ""
+    raw?.beneficiaryId ?? raw?.BeneficiaryID ?? raw?.["Beneficiary ID"] ?? raw?.benId ?? ""
   )
     .trim()
     .toUpperCase();
   const rollRange = String(raw?.rollRange ?? raw?.RollRange ?? raw?.["Roll Range"] ?? "").trim();
-  const seats = Number(raw?.seats ?? raw?.Seats ?? raw?.Strength ?? 0) || 0;
+  const seats = Number(raw?.seats ?? raw?.Seats ?? raw?.Strength ?? raw?.allotted ?? 0) || 0;
   const codes = Array.isArray(raw?.codes)
     ? raw.codes.map(normalizeQpid).filter(Boolean)
     : String(raw?.codes ?? raw?.QPIDs ?? "")
@@ -91,8 +116,8 @@ function normalizeDutyRecord(id, raw, fallbackDate, fallbackShift) {
 
   return {
     id: String(id || `${role}_${room || "center"}_${staffName}`).replace(/[.#$/\[\]]/g, "_"),
-    date: normalizeDateISO(raw?.date ?? fallbackDate),
-    shift: normShift(raw?.shift ?? fallbackShift),
+    date: normalizeDateISO(raw?.date ?? raw?.["Exam Date"] ?? raw?.Date ?? fallbackDate),
+    shift: normShift(raw?.shift ?? raw?.Shift ?? fallbackShift),
     room,
     role,
     staffName,
@@ -104,64 +129,91 @@ function normalizeDutyRecord(id, raw, fallbackDate, fallbackShift) {
   };
 }
 
+function collectFromNode(node, map, iso, shiftNorm, allowUnmatchedFrame = false) {
+  if (!node || typeof node !== "object") return;
+  const entries = node.entries && typeof node.entries === "object"
+    ? node.entries
+    : Array.isArray(node.records)
+      ? Object.fromEntries(node.records.map((r, i) => [`rec_${i}`, r]))
+      : node;
+
+  Object.entries(entries).forEach(([k, row]) => {
+    if (k === "username" || k === "date" || k === "shift" || k === "updatedAt" || k === "records") return;
+    if (!row || typeof row !== "object") return;
+
+    const rawDate = row.date ?? row["Exam Date"] ?? row.Date;
+    const rawShift = row.shift ?? row.Shift;
+    const rDate = rawDate ? normalizeDateISO(rawDate) : iso;
+    const rShift = rawShift ? normShift(rawShift) : shiftNorm;
+
+    if (!allowUnmatchedFrame) {
+      if (iso && rDate && rDate !== iso) return;
+      if (shiftNorm && rShift && rShift !== shiftNorm) return;
+    }
+
+    const rec = normalizeDutyRecord(k, row, iso, shiftNorm);
+    if (!rec.staffName && !rec.room) return;
+    const dedupKey = `${rec.staffName.toLowerCase() || rec.id}__${rec.role.toLowerCase()}`;
+    map.set(dedupKey, rec);
+  });
+}
+
 export function subscribeDutyShift(date, shift, callback) {
   const iso = normalizeDateISO(date);
   const shiftNorm = normShift(shift);
-  const fk = frameKey(iso, shiftNorm);
+  const variants = frameKeyVariants(iso, shiftNorm);
 
-  let primaryData = null;
-  let legacyData = null;
+  const frameNodes = {};
+  let legacyStoreData = null;
+  let allDutyRootData = null;
 
   const emit = () => {
     const map = new Map();
 
-    // Legacy Staff_Duty_Store fallback (if present in RTDB)
-    if (legacyData && typeof legacyData === "object") {
-      Object.entries(legacyData).forEach(([k, row]) => {
-        if (!row || typeof row !== "object") return;
-        const rDate = normalizeDateISO(row.Date ?? row["Exam Date"] ?? row.date ?? "");
-        const rShift = normShift(row.Shift ?? row.shift ?? "Morning");
-        if (rDate !== iso || rShift !== shiftNorm) return;
-        const rec = normalizeDutyRecord(k, row, iso, shiftNorm);
-        if (rec.staffName || rec.room) map.set(`${rec.role}__${normRoomKey(rec.room)}__${rec.id}`, rec);
+    // 1. Legacy Staff_Duty_Store (flat rows)
+    collectFromNode(legacyStoreData, map, iso, shiftNorm, false);
+
+    // 2. Any matching date_shift variant under dutyAssignments
+    if (allDutyRootData && typeof allDutyRootData === "object") {
+      variants.forEach((vk) => {
+        if (allDutyRootData[vk]) collectFromNode(allDutyRootData[vk], map, iso, shiftNorm, true);
       });
     }
 
-    // Primary dutyAssignments/{date}_{shift}
-    if (primaryData && typeof primaryData === "object") {
-      const entries = primaryData.entries && typeof primaryData.entries === "object"
-        ? primaryData.entries
-        : primaryData;
-      Object.entries(entries).forEach(([k, row]) => {
-        if (k === "username" || k === "date" || k === "shift" || k === "updatedAt") return;
-        if (!row || typeof row !== "object") return;
-        const rec = normalizeDutyRecord(k, row, iso, shiftNorm);
-        if (rec.staffName || rec.room || rec.role) {
-          map.set(`${rec.role}__${normRoomKey(rec.room)}`, rec);
-        }
-      });
-    }
+    // 3. Primary direct frame subscriptions (highest priority)
+    variants.forEach((vk) => {
+      if (frameNodes[vk]) collectFromNode(frameNodes[vk], map, iso, shiftNorm, true);
+    });
 
     const list = [...map.values()].sort((a, b) =>
       String(a.room || "").localeCompare(String(b.room || ""), undefined, { numeric: true }) ||
-      String(a.role || "").localeCompare(String(b.role || ""))
+      String(a.role || "").localeCompare(String(b.role || "")) ||
+      String(a.staffName || "").localeCompare(String(b.staffName || ""))
     );
     callback({ records: list, hasSaved: list.length > 0 });
   };
 
-  const unsubPrimary = subscribeCenterSection(`dutyAssignments/${fk}`, (raw) => {
-    primaryData = raw || null;
+  const unsubs = variants.map((vk) =>
+    subscribeCenterSection(`dutyAssignments/${vk}`, (raw) => {
+      frameNodes[vk] = raw || null;
+      emit();
+    })
+  );
+
+  const unsubLegacy = subscribeCenterSection("Staff_Duty_Store", (raw) => {
+    legacyStoreData = raw || null;
     emit();
   });
 
-  const unsubLegacy = subscribeCenterSection("Staff_Duty_Store", (raw) => {
-    legacyData = raw || null;
+  const unsubRoot = subscribeCenterSection("dutyAssignments", (raw) => {
+    allDutyRootData = raw || null;
     emit();
   });
 
   return () => {
-    unsubPrimary?.();
+    unsubs.forEach((fn) => fn?.());
     unsubLegacy?.();
+    unsubRoot?.();
   };
 }
 
@@ -172,7 +224,7 @@ export async function saveDutyAssignment(date, shift, record, username = "") {
   const fk = frameKey(iso, shiftNorm);
 
   const staffName = String(record?.staffName || "").trim();
-  const role = String(record?.role || "Invigilator").trim();
+  const role = String(record?.role || "Assistant").trim();
   const room = String(record?.room || "").trim();
   if (!staffName) throw new Error("Staff Member select karein.");
 
@@ -209,8 +261,10 @@ export async function deleteDutyAssignment(date, shift, id) {
 export async function clearDutyShift(date, shift) {
   const centreCode = await getMyCentreCode();
   const iso = normalizeDateISO(date);
-  const fk = frameKey(iso, shift);
-  await remove(ref(rtdb, `centers/${centreCode}/dutyAssignments/${fk}`));
+  const variants = frameKeyVariants(iso, shift);
+  for (const vk of variants) {
+    await remove(ref(rtdb, `centers/${centreCode}/dutyAssignments/${vk}`));
+  }
 }
 
 export function listStaffMasterRecords(rawStaffObj) {
