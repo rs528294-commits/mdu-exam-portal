@@ -264,8 +264,18 @@
       import(modulePath)
         .then((mod) => {
           if (cancelled || activeView !== view || !activeProfile) return;
-          const cleanup = mod[exportName](viewContainer, {
+          const fn =
+            (typeof mod?.[exportName] === "function" && mod[exportName]) ||
+            (typeof mod?.default === "function" && mod.default) ||
+            Object.values(mod || {}).find((v) => typeof v === "function");
+
+          if (typeof fn !== "function") {
+            throw new Error(`No mount function found in ${modulePath} (expected ${exportName})`);
+          }
+
+          const cleanup = fn(viewContainer, {
             username: activeProfile.username || "",
+            centreCode: activeProfile.centreCode || "",
             frame: getPageFrame(view),
             onCounts: (c) => window.mduPortal.setCounts(c)
           });
