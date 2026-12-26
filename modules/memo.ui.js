@@ -31,6 +31,17 @@ function seatKey(roll, code, room = "") {
   return `${String(roll ?? "").trim()}__${cleanCode(code)}__${String(room ?? "").trim().toLowerCase()}`;
 }
 
+function parseRollList(val) {
+  if (Array.isArray(val)) return val.map((x) => String(x || "").trim()).filter(Boolean);
+  if (typeof val === "string") {
+    return val
+      .split(/[\s,;]+/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
 function extractMemoLock(raw, dateStr, shiftStr) {
   if (!raw || typeof raw !== "object") return false;
   const targetDate = normDateISO(dateStr);
@@ -62,6 +73,37 @@ function extractMemoLock(raw, dateStr, shiftStr) {
   return Boolean(frameLocked === true || legacyLocked);
 }
 
+function normalizeMemoRecord(key, raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const dt = normDateISO(raw.date ?? raw.Date ?? raw.examDate ?? "");
+  const sh = normShift(raw.shift ?? raw.Shift ?? "Morning");
+  const fk = dt ? makeFrameKey(dt, sh) : String(key || "");
+  const items = Array.isArray(raw.items)
+    ? raw.items
+    : raw.items && typeof raw.items === "object"
+      ? Object.values(raw.items)
+      : [];
+
+  return {
+    _key: String(key || fk),
+    _frameKey: fk.toLowerCase(),
+    username: raw.username ?? raw.Username ?? "",
+    date: dt,
+    shift: sh,
+    total: Number(raw.total ?? raw.Total ?? items.length ?? 0) || 0,
+    presentCount: Number(raw.presentCount ?? raw.Present ?? 0) || 0,
+    absentCount: Number(raw.absentCount ?? raw.Absent ?? 0) || 0,
+    strayCount: Number(raw.strayCount ?? raw.Stray ?? 0) || 0,
+    umcCount: Number(raw.umcCount ?? raw.UMC ?? 0) || 0,
+    extraCopiesTotal: Number(raw.extraCopiesTotal ?? raw.extraCopies ?? 0) || 0,
+    absentRolls: parseRollList(raw.absentRolls ?? raw.AbsentRolls ?? raw.absent),
+    strayRolls: parseRollList(raw.strayRolls ?? raw.StrayRolls ?? raw.stray),
+    umcRolls: parseRollList(raw.umcRolls ?? raw.UMCRolls ?? raw.umc),
+    items,
+    updatedAt: raw.updatedAt ?? raw.UpdatedAt ?? ""
+  };
+}
+
 export function mountMemoBoard(container, { username, frame, onCounts }) {
   let activeDate = normDateISO(frame?.date) || new Date().toISOString().slice(0, 10);
   let activeShift = normShift(frame?.shift || "Morning");
@@ -71,12 +113,12 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
 
   let dayStudents = [];
   let seatingRecords = [];
-  let rosterRows = []; // merged students + seating with status flags
+  let rosterRows = [];
   let selectedQpid = "ALL";
   let selectedRoom = "ALL";
   let searchText = "";
   let memoHistory = [];
-  let savedMeta = null;
+  let activeSavedMemo = null;
 
   let unsubLocks = null;
   let unsubMemos = null;
@@ -86,12 +128,18 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
   container.innerHTML = `
     <style>
       .memo-stats { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
-      .memo-table-wrap { max-height: 440px; overflow: auto; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; }
+      .memo-table-wrap { max-height: 420px; overflow: auto; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; }
       .memo-table-wrap th { position: sticky; top: 0; background: #f1f5f9; z-index: 2; }
       .memo-chk { width: 17px; height: 17px; cursor: pointer; }
       .memo-row-abs { background: #fef2f2; }
       .memo-row-umc { background: #fffbeb; }
       .memo-row-stray { background: #eff6ff; }
+      .memo-official-box { border: 1.8px solid #000; padding: 14px 16px; background: #fff; color: #000; margin-top: 12px; }
+      .memo-official-hdr { text-align: center; border-bottom: 1.5px solid #000; padding-bottom: 6px; margin-bottom: 10px; }
+      .memo-official-meta { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; margin-bottom: 8px; }
+      .memo-official-box table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin: 8px 0; }
+      .memo-official-box th, .memo-official-box td { border: 1px solid #000; padding: 4px 6px; text-align: left; }
+      .memo-sign-row { display: flex; justify-content: space-between; margin-top: 26px; font-size: 12.5px; font-weight: 700; }
     </style>
 
     <div class="subbox row" style="justify-content:space-between;">
@@ -119,7 +167,7 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
         <strong>Day Strength Summary: <span id="memoStrengthText" class="small">Loading...</span></strong>
         <div class="row">
           <button type="button" id="memoMarkAllPresentBtn" class="ghost">All Present</button>
-          <button type="button" id="memoPrintBtn" class="secondary">Print Memo</button>
+          <button type="button" id="memoPrintBtn" class="secondary">Print Memo + Proforma</button>
           <button type="button" id="memoSaveBtn">Save Memo</button>
         </div>
       </div>
@@ -138,9 +186,11 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
       <div style="padding:12px;color:#64748b;">Loading students...</div>
     </div>
 
+    <div class="memo-official-box" id="memoOfficialPreview"></div>
+
     <div class="subbox" style="margin-top:12px;">
-      <strong style="display:block;margin-bottom:6px;">Saved Memo Snapshots (This Frame)</strong>
-      <div id="memoHistoryBox"><small>No saved snapshots.</small></div>
+      <strong style="display:block;margin-bottom:6px;">Saved Memos (Old &amp; Current Dates)</strong>
+      <div id="memoHistoryBox"><small>Loading saved memos...</small></div>
     </div>
   `;
 
@@ -208,14 +258,15 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
     });
   }
 
-  function applySavedMemoToRoster(savedMemo) {
-    savedMeta = savedMemo || null;
-    if (!savedMemo || !Array.isArray(savedMemo.items)) return;
+  function applySavedMemoToRoster(memoRec) {
+    activeSavedMemo = memoRec || null;
+    if (!memoRec) return;
 
+    const items = Array.isArray(memoRec.items) ? memoRec.items : [];
     const byKey = new Map();
     const byRollCode = new Map();
-    savedMemo.items.forEach((it) => {
-      if (!it) return;
+    items.forEach((it) => {
+      if (!it || typeof it !== "object") return;
       const c = cleanCode(it.code || it.paperCode);
       const r = String(it.roll || "").trim();
       const rm = String(it.room || "").trim();
@@ -223,16 +274,33 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
       byRollCode.set(`${r}__${c}`, it);
     });
 
+    const absSet = new Set(memoRec.absentRolls || []);
+    const straySet = new Set(memoRec.strayRolls || []);
+    const umcSet = new Set(memoRec.umcRolls || []);
+
     rosterRows.forEach((row) => {
       const hit = byKey.get(seatKey(row.roll, row.code, row.room)) || byRollCode.get(`${row.roll}__${row.code}`);
-      if (!hit) return;
-      const isAbs = Boolean(hit.absent) || hit.present === false;
-      row.absent = isAbs;
-      row.present = !isAbs;
-      row.stray = Boolean(hit.stray);
-      row.umc = Boolean(hit.umc);
-      row.extraCopies = Math.max(0, Number(hit.extraCopies ?? (row.umc ? 1 : 0)) || 0);
+      if (hit) {
+        const isAbs = Boolean(hit.absent) || hit.present === false;
+        row.absent = isAbs;
+        row.present = !isAbs;
+        row.stray = Boolean(hit.stray);
+        row.umc = Boolean(hit.umc);
+        row.extraCopies = Math.max(0, Number(hit.extraCopies ?? (row.umc ? 1 : 0)) || 0);
+      } else if (absSet.size || straySet.size || umcSet.size) {
+        const isAbs = absSet.has(row.roll);
+        row.absent = isAbs;
+        row.present = !isAbs;
+        row.stray = straySet.has(row.roll);
+        row.umc = umcSet.has(row.roll);
+        row.extraCopies = row.umc ? 1 : 0;
+      }
     });
+  }
+
+  function findMemoForFrame(dateStr, shiftStr) {
+    const fk = makeFrameKey(dateStr, shiftStr).toLowerCase();
+    return memoHistory.find((m) => m._frameKey === fk || String(m._key || "").toLowerCase() === fk) || null;
   }
 
   function populateFilterDropdowns() {
@@ -245,13 +313,11 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
 
     qSel.innerHTML = `<option value="ALL">All QPIDs (${codes.length})</option>` +
       codes.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join("");
-    if (codes.includes(selectedQpid)) qSel.value = selectedQpid;
-    else selectedQpid = "ALL";
+    qSel.value = codes.includes(selectedQpid) ? selectedQpid : (selectedQpid = "ALL");
 
     rSel.innerHTML = `<option value="ALL">All Rooms (${rooms.length})</option>` +
       rooms.map((rm) => `<option value="${esc(rm)}">${esc(rm)}</option>`).join("");
-    if (rooms.includes(selectedRoom)) rSel.value = selectedRoom;
-    else selectedRoom = "ALL";
+    rSel.value = rooms.includes(selectedRoom) ? selectedRoom : (selectedRoom = "ALL");
   }
 
   function computeStats(rows) {
@@ -264,6 +330,94 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
     return { total, present, absent, stray, umc, extraCopies };
   }
 
+  function buildQpidSummary(rows) {
+    const map = new Map();
+    rows.forEach((r) => {
+      const k = `${r.course || "-"}__${r.sem || "-"}__${r.code}`;
+      const cur = map.get(k) || {
+        course: r.course || "-",
+        sem: r.sem || "-",
+        code: r.code,
+        subject: r.subject || "-",
+        total: 0,
+        present: 0,
+        absent: 0,
+        stray: 0,
+        umc: 0,
+        extraCopies: 0
+      };
+      cur.total += 1;
+      if (r.absent) cur.absent += 1;
+      else cur.present += 1;
+      if (r.stray) cur.stray += 1;
+      if (r.umc) cur.umc += 1;
+      cur.extraCopies += Number(r.extraCopies) || 0;
+      map.set(k, cur);
+    });
+    return [...map.values()];
+  }
+
+  function buildOfficialAndProformaHtml() {
+    const prof = window.mduPortal?.getProfile?.() || {};
+    const college = (prof.collegeName || "GOVT. COLLEGE SAMPLA").toUpperCase();
+    const centre = prof.centreCode || "819";
+    const st = computeStats(rosterRows);
+    const byQpid = buildQpidSummary(rosterRows);
+
+    const absList = rosterRows.filter((r) => r.absent).map((r) => `${r.roll} (${r.code})`).join(", ") || "Nil";
+    const strayList = rosterRows.filter((r) => r.stray).map((r) => `${r.roll} (${r.code})`).join(", ") || "Nil";
+    const umcList = rosterRows.filter((r) => r.umc).map((r) => `${r.roll} (${r.code}, +${r.extraCopies || 0})`).join(", ") || "Nil";
+
+    const qpidRowsHtml = byQpid.length
+      ? byQpid.map((p, i) => `
+          <tr>
+            <td>${i + 1}</td>
+            <td><b>${esc(p.code)}</b></td>
+            <td>${esc(p.course)} (Sem ${esc(p.sem)})</td>
+            <td>${esc(p.subject)}</td>
+            <td>${p.total}</td>
+            <td>${p.present}</td>
+            <td>${p.absent}</td>
+            <td>${p.stray}</td>
+            <td>${p.umc}</td>
+            <td>${p.extraCopies}</td>
+          </tr>
+        `).join("")
+      : `<tr><td colspan="10">No scheduled paper codes</td></tr>`;
+
+    return `
+      <div class="memo-official-hdr">
+        <div style="font-size:15px;font-weight:700;">MAHARSHI DAYANAND UNIVERSITY, ROHTAK</div>
+        <div style="font-size:13.5px;font-weight:700;">EXAMINATION ATTENDANCE MEMO &amp; PROFORMA</div>
+        <div style="font-size:12.5px;">${esc(college)} (Centre Code: ${esc(centre)})</div>
+      </div>
+      <div class="memo-official-meta">
+        <div><b>Date:</b> ${esc(fmtDate(activeDate))}</div>
+        <div><b>Shift:</b> ${esc(activeShift)}</div>
+        <div><b>Total:</b> ${st.total} | <b>Present:</b> ${st.present} | <b>Absent:</b> ${st.absent} | <b>Stray:</b> ${st.stray} | <b>UMC:</b> ${st.umc} | <b>Extra Copies:</b> ${st.extraCopies}</div>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>#</th><th>QPID</th><th>Course / Sem</th><th>Subject</th>
+            <th>Total</th><th>Present</th><th>Absent</th><th>Stray</th><th>UMC</th><th>Extra Copy</th>
+          </tr>
+        </thead>
+        <tbody>${qpidRowsHtml}</tbody>
+      </table>
+      <div style="font-size:12.5px;margin-top:8px;">
+        <div><b>Absent Roll Nos:</b> ${esc(absList)}</div>
+        <div><b>Stray Cases:</b> ${esc(strayList)}</div>
+        <div><b>UMC Cases (Extra Copies):</b> ${esc(umcList)}</div>
+      </div>
+      <div class="memo-sign-row">
+        <span>Prepared By (Clerk)</span>
+        <span>Centre Supdt. / Dy. Supdt.</span>
+        <span>Seal &amp; Signature</span>
+      </div>
+    `;
+  }
+
   function renderStats() {
     const st = computeStats(rosterRows);
     container.querySelector("#memoStatsBar").innerHTML = `
@@ -274,9 +428,10 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
       <span class="badge badge-ov">UMC: ${st.umc}</span>
       <span class="badge badge-base">Extra Copies (UMC): ${st.extraCopies}</span>
     `;
-    container.querySelector("#memoSavedInfo").textContent = savedMeta?.updatedAt
-      ? `Last Saved: ${String(savedMeta.updatedAt).slice(0, 19).replace("T", " ")} by ${savedMeta.username || username || "pawan"}`
-      : "Not saved yet for this frame";
+    container.querySelector("#memoSavedInfo").textContent = activeSavedMemo?.updatedAt
+      ? `Saved Memo Loaded: ${String(activeSavedMemo.updatedAt).slice(0, 19).replace("T", " ")} (${activeSavedMemo.username || "pawan"})`
+      : "No saved memo for this frame";
+    container.querySelector("#memoOfficialPreview").innerHTML = buildOfficialAndProformaHtml();
   }
 
   function getFilteredRows() {
@@ -305,17 +460,8 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
       <table>
         <thead>
           <tr>
-            <th>#</th>
-            <th>Room</th>
-            <th>R-B</th>
-            <th>Roll No</th>
-            <th>QPID</th>
-            <th>Course / Sem</th>
-            <th>Present</th>
-            <th>Absent</th>
-            <th>Stray Case</th>
-            <th>UMC</th>
-            <th>Extra Copy (UMC)</th>
+            <th>#</th><th>Room</th><th>R-B</th><th>Roll No</th><th>QPID</th><th>Course / Sem</th>
+            <th>Present</th><th>Absent</th><th>Stray Case</th><th>UMC</th><th>Extra Copy (UMC)</th>
           </tr>
         </thead>
         <tbody>
@@ -329,21 +475,11 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
                 <td><b>${esc(r.roll)}</b>${r.name ? `<div class="small">${esc(r.name)}</div>` : ""}</td>
                 <td><b>${esc(r.code)}</b></td>
                 <td>${esc(r.course)}${r.sem ? ` (S-${esc(r.sem)})` : ""}</td>
-                <td style="text-align:center;">
-                  <input type="checkbox" class="memo-chk memo-pres" data-i="${r.idx}" ${r.present ? "checked" : ""} ${isLocked ? "disabled" : ""} />
-                </td>
-                <td style="text-align:center;">
-                  <input type="checkbox" class="memo-chk memo-abs" data-i="${r.idx}" ${r.absent ? "checked" : ""} ${isLocked ? "disabled" : ""} />
-                </td>
-                <td style="text-align:center;">
-                  <input type="checkbox" class="memo-chk memo-stray" data-i="${r.idx}" ${r.stray ? "checked" : ""} ${isLocked ? "disabled" : ""} />
-                </td>
-                <td style="text-align:center;">
-                  <input type="checkbox" class="memo-chk memo-umc" data-i="${r.idx}" ${r.umc ? "checked" : ""} ${isLocked ? "disabled" : ""} />
-                </td>
-                <td style="text-align:center;">
-                  <input type="number" min="0" max="20" class="memo-extra-inp" data-i="${r.idx}" value="${r.extraCopies}" style="width:66px;" ${isLocked ? "disabled" : ""} />
-                </td>
+                <td style="text-align:center;"><input type="checkbox" class="memo-chk memo-pres" data-i="${r.idx}" ${r.present ? "checked" : ""} ${isLocked ? "disabled" : ""} /></td>
+                <td style="text-align:center;"><input type="checkbox" class="memo-chk memo-abs" data-i="${r.idx}" ${r.absent ? "checked" : ""} ${isLocked ? "disabled" : ""} /></td>
+                <td style="text-align:center;"><input type="checkbox" class="memo-chk memo-stray" data-i="${r.idx}" ${r.stray ? "checked" : ""} ${isLocked ? "disabled" : ""} /></td>
+                <td style="text-align:center;"><input type="checkbox" class="memo-chk memo-umc" data-i="${r.idx}" ${r.umc ? "checked" : ""} ${isLocked ? "disabled" : ""} /></td>
+                <td style="text-align:center;"><input type="number" min="0" max="20" class="memo-extra-inp" data-i="${r.idx}" value="${r.extraCopies}" style="width:66px;" ${isLocked ? "disabled" : ""} /></td>
               </tr>
             `;
           }).join("")}
@@ -398,30 +534,35 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
   }
 
   function renderHistory() {
-    const fk = makeFrameKey(activeDate, activeShift).toLowerCase();
-    const list = memoHistory.filter((m) => {
-      const mFk = makeFrameKey(m.date || m.Date, m.shift || m.Shift).toLowerCase();
-      return mFk === fk;
-    });
     const box = container.querySelector("#memoHistoryBox");
-    if (!list.length) {
-      box.innerHTML = `<small>No saved memo snapshots for ${esc(fmtDate(activeDate))} (${esc(activeShift)}).</small>`;
+    if (!memoHistory.length) {
+      box.innerHTML = `<small>No saved memos found in RTDB.</small>`;
       return;
     }
-    box.innerHTML = `<table><thead><tr><th>Frame</th><th>Total</th><th>Present</th><th>Absent</th><th>Stray</th><th>UMC</th><th>Extra Copies</th><th>Saved At</th></tr></thead><tbody>${
-      list.map((m) => `
+    const sorted = [...memoHistory].sort((a, b) => String(b._key).localeCompare(String(a._key)));
+    box.innerHTML = `<table><thead><tr><th>Frame</th><th>Date</th><th>Shift</th><th>Present</th><th>Absent</th><th>Stray</th><th>UMC</th><th>Extra Copy</th><th>Action</th></tr></thead><tbody>${
+      sorted.map((m, idx) => `
         <tr>
-          <td>${esc(m._key || fk)}</td>
-          <td>${esc(m.total ?? 0)}</td>
-          <td>${esc(m.presentCount ?? 0)}</td>
-          <td>${esc(m.absentCount ?? 0)}</td>
-          <td>${esc(m.strayCount ?? 0)}</td>
-          <td>${esc(m.umcCount ?? 0)}</td>
-          <td>${esc(m.extraCopiesTotal ?? 0)}</td>
-          <td>${esc(String(m.updatedAt || "").slice(0, 19).replace("T", " "))}</td>
+          <td><b>${esc(m._key)}</b></td>
+          <td>${esc(fmtDate(m.date))}</td>
+          <td>${esc(m.shift)}</td>
+          <td>${esc(m.presentCount)}</td>
+          <td>${esc(m.absentCount)}</td>
+          <td>${esc(m.strayCount)}</td>
+          <td>${esc(m.umcCount)}</td>
+          <td>${esc(m.extraCopiesTotal)}</td>
+          <td><button type="button" class="ghost memo-open-hist" data-idx="${idx}">Open</button></td>
         </tr>
       `).join("")
     }</tbody></table>`;
+
+    box.querySelectorAll(".memo-open-hist").forEach((btn) => btn.addEventListener("click", () => {
+      const m = sorted[Number(btn.dataset.idx)];
+      if (!m?.date) return;
+      activeDate = normDateISO(m.date) || activeDate;
+      activeShift = normShift(m.shift || "Morning");
+      loadFrameData();
+    }));
   }
 
   async function syncLocks() {
@@ -466,17 +607,9 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
       rosterRows = buildBaseRoster(dayStudents, seatingRecords);
       populateFilterDropdowns();
 
-      const code = await getMyCentreCode();
-      const fk = makeFrameKey(activeDate, activeShift);
-      const memoSnap = await get(ref(rtdb, `centers/${code}/memos/${fk}`)).catch(() => null);
-      if (destroyed || seq !== loadSeq) return;
-      if (memoSnap?.exists()) {
-        applySavedMemoToRoster(memoSnap.val());
-      } else {
-        const matched = memoHistory.find((m) => makeFrameKey(m.date || m.Date, m.shift || m.Shift).toLowerCase() === fk.toLowerCase());
-        if (matched) applySavedMemoToRoster(matched);
-        else savedMeta = null;
-      }
+      const matched = findMemoForFrame(activeDate, activeShift);
+      if (matched) applySavedMemoToRoster(matched);
+      else activeSavedMemo = null;
 
       await syncLocks();
       renderRoster();
@@ -505,7 +638,7 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
     if (isLocked) return setErr("Memo locked hai.");
     rosterRows.forEach((r) => { r.present = true; r.absent = false; });
     renderRoster();
-    setOk("All visible/frame students marked Present.");
+    setOk("All students marked Present.");
   });
 
   container.querySelector("#memoSaveBtn").addEventListener("click", async () => {
@@ -515,9 +648,6 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
       const user = normUser(username || getMyUsername() || "pawan");
       const fk = makeFrameKey(activeDate, activeShift);
       const st = computeStats(rosterRows);
-      const absentRolls = rosterRows.filter((r) => r.absent).map((r) => r.roll);
-      const strayRolls = rosterRows.filter((r) => r.stray).map((r) => r.roll);
-      const umcRolls = rosterRows.filter((r) => r.umc).map((r) => r.roll);
 
       const payload = {
         username: user,
@@ -529,9 +659,9 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
         strayCount: st.stray,
         umcCount: st.umc,
         extraCopiesTotal: st.extraCopies,
-        absentRolls,
-        strayRolls,
-        umcRolls,
+        absentRolls: rosterRows.filter((r) => r.absent).map((r) => r.roll),
+        strayRolls: rosterRows.filter((r) => r.stray).map((r) => r.roll),
+        umcRolls: rosterRows.filter((r) => r.umc).map((r) => r.roll),
         items: rosterRows.map((r) => ({
           roll: r.roll,
           name: r.name,
@@ -560,7 +690,7 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
         extraCopiesTotal: st.extraCopies
       }).catch(() => null);
 
-      savedMeta = payload;
+      activeSavedMemo = normalizeMemoRecord(fk, payload);
       renderStats();
       setOk(`Memo saved (${st.present} Present, ${st.absent} Absent, ${st.stray} Stray, ${st.umc} UMC, ${st.extraCopies} Extra Copies).`);
     } catch (err) {
@@ -569,22 +699,16 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
   });
 
   container.querySelector("#memoPrintBtn").addEventListener("click", () => {
-    const st = computeStats(rosterRows);
-    const rows = getFilteredRows();
     const w = window.open("", "_blank");
-    w.document.write(`<!DOCTYPE html><html><head><title>Exam Memo</title><style>
-      body{font-family:Arial,sans-serif;color:#000;margin:10px;}
-      h3{margin:0 0 6px 0;}
-      table{width:100%;border-collapse:collapse;font-size:12px;}
+    w.document.write(`<!DOCTYPE html><html><head><title>Exam Memo &amp; Proforma</title><style>
+      @page{size:A4 portrait;margin:8mm;}
+      body{font-family:Arial,sans-serif;color:#000;margin:0;}
+      .memo-official-hdr{text-align:center;border-bottom:1.5px solid #000;padding-bottom:6px;margin-bottom:10px;}
+      .memo-official-meta{display:flex;justify-content:space-between;gap:10px;font-size:12.5px;margin-bottom:8px;}
+      table{width:100%;border-collapse:collapse;font-size:12px;margin:8px 0;}
       th,td{border:1px solid #000;padding:4px 6px;text-align:left;}
-    </style></head><body>
-      <h3>Exam Memo — ${esc(fmtDate(activeDate))} (${esc(activeShift)})</h3>
-      <p>Total: ${st.total} | Present: ${st.present} | Absent: ${st.absent} | Stray: ${st.stray} | UMC: ${st.umc} | Extra Copies: ${st.extraCopies}</p>
-      <table><thead><tr><th>#</th><th>Room</th><th>Roll No</th><th>QPID</th><th>Status</th><th>Stray</th><th>UMC</th><th>Extra Copy</th></tr></thead><tbody>${
-        rows.map((r, i) => `<tr><td>${i + 1}</td><td>${esc(r.room)}</td><td><b>${esc(r.roll)}</b></td><td>${esc(r.code)}</td><td>${r.absent ? "ABSENT" : "PRESENT"}</td><td>${r.stray ? "YES" : "-"}</td><td>${r.umc ? "YES" : "-"}</td><td>${r.extraCopies || 0}</td></tr>`).join("")
-      }</tbody></table>
-      <script>setTimeout(()=>window.print(),300)<\/script>
-    </body></html>`);
+      .memo-sign-row{display:flex;justify-content:space-between;margin-top:28px;font-size:12.5px;font-weight:700;}
+    </style></head><body>${buildOfficialAndProformaHtml()}<script>setTimeout(()=>window.print(),300)<\/script></body></html>`);
     w.document.close();
   });
 
@@ -601,15 +725,14 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
       if (destroyed) return;
       const val = snap.exists() ? snap.val() : {};
       memoHistory = Object.entries(val || {})
-        .filter(([, item]) => item && typeof item === "object")
-        .map(([k, item]) => ({ _key: k, ...item }));
-      const fk = makeFrameKey(activeDate, activeShift).toLowerCase();
-      const cur = memoHistory.find((m) => String(m._key || "").toLowerCase() === fk);
-      if (cur && Array.isArray(cur.items) && rosterRows.length) {
-        applySavedMemoToRoster(cur);
+        .map(([k, item]) => normalizeMemoRecord(k, item))
+        .filter(Boolean);
+      renderHistory();
+      const matched = findMemoForFrame(activeDate, activeShift);
+      if (matched && rosterRows.length) {
+        applySavedMemoToRoster(matched);
         renderRoster();
       }
-      renderHistory();
     });
   });
 
