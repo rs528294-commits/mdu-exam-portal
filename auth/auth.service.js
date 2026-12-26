@@ -3,12 +3,10 @@ import {
   signInWithEmailAndPassword,
   signOut,
   onAuthStateChanged,
-  RecaptchaVerifier,
-  signInWithPhoneNumber,
-  linkWithPhoneNumber,
-  PhoneAuthProvider,
   updatePassword,
-  updateEmail
+  verifyBeforeUpdateEmail,
+  sendEmailVerification,
+  sendPasswordResetEmail
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {
   ref,
@@ -17,9 +15,6 @@ import {
   update
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
-let pendingConfirmation = null;
-let recaptchaVerifier = null;
-let recaptchaContainerId = "";
 let currentSessionMeta = null;
 
 function normUser(u) {
@@ -33,9 +28,10 @@ function toSyntheticEmail(username) {
 
 function setPortalSecurityHooks(profile) {
   if (!window.mduPortal) return;
-  window.mduPortal.sendPhoneOtp = (phone, containerId) => sendPhoneOtp(phone, containerId);
-  window.mduPortal.verifyPhoneOtpAndSave = (otp, meta) =>
-    verifyPhoneOtpAndSave(otp, { ...meta, username: profile?.username, centreCode: profile?.centreCode });
+  window.mduPortal.updateAccountEmail = (newEmail) =>
+    updateAccountEmail(newEmail, { username: profile?.username, centreCode: profile?.centreCode });
+  window.mduPortal.sendPasswordReset = (email) =>
+    sendAccountPasswordReset(email || profile?.email);
   window.mduPortal.updateAccountPassword = (newPassword) =>
     updateAccountPassword(newPassword, profile?.username);
 }
@@ -45,9 +41,8 @@ export async function loginCenter(username, password) {
   const uKey = normUser(uClean);
   if (!uKey || !password) throw new Error("Username aur password dono zaroori hain.");
 
-  // 1. Check RTDB Users / registry mapping if present
   const userSnap = await get(ref(rtdb, `users/${uKey}`));
-  let profile = userSnap.exists() ? userSnap.val() : null;
+  const profile = userSnap.exists() ? userSnap.val() : null;
 
   const authEmail =
     (profile?.email && String(profile.email).includes("@") && !String(profile.email).endsWith("@mdu-portal.local"))
@@ -57,14 +52,13 @@ export async function loginCenter(username, password) {
   try {
     await signInWithEmailAndPassword(auth, authEmail, password);
   } catch (err) {
-    // Fallback for legacy RTDB credential check if Firebase Auth user not yet provisioned
     if (profile && String(profile.password || "") === String(password)) {
       currentSessionMeta = {
         username: profile.username || uClean,
         collegeName: profile.collegeName || "GOVT. COLLEGE SAMPLA",
         centreCode: String(profile.centreCode || "819"),
         email: profile.email || "",
-        phone: profile.phone || ""
+        emailVerified: Boolean(profile.emailVerified)
       };
       setPortalSecurityHooks(currentSessionMeta);
       return currentSessionMeta;
@@ -81,19 +75,14 @@ export async function loginCenter(username, password) {
     collegeName: centreProf.collegeName || profile?.collegeName || "GOVT. COLLEGE SAMPLA",
     centreCode,
     email: auth.currentUser?.email || profile?.email || "",
-    phone: auth.currentUser?.phoneNumber || profile?.phone || ""
+    emailVerified: Boolean(auth.currentUser?.emailVerified || profile?.emailVerified)
   };
   setPortalSecurityHooks(currentSessionMeta);
   return currentSessionMeta;
 }
 
 export async function logoutCenter() {
-  pendingConfirmation = null;
   currentSessionMeta = null;
-  if (recaptchaVerifier) {
-    try { recaptchaVerifier.clear(); } catch (_) {}
-    recaptchaVerifier = null;
-  }
   await signOut(auth);
 }
 
@@ -118,7 +107,7 @@ export function watchAuth(callback) {
       collegeName: uData.collegeName || currentSessionMeta?.collegeName || "GOVT. COLLEGE SAMPLA",
       centreCode,
       email: user.email || uData.email || "",
-      phone: user.phoneNumber || uData.phone || ""
+      emailVerified: Boolean(user.emailVerified || uData.emailVerified)
     };
     currentSessionMeta = profile;
     setPortalSecurityHooks(profile);
@@ -126,61 +115,22 @@ export function watchAuth(callback) {
   });
 }
 
-export async function sendPhoneOtp(phoneE164, containerId = "recaptcha-otp-container") {
-  const phone = String(phoneE164 || "").trim();
-  if (!/^\+\d{10,15}$/.test(phone)) {
-    throw new Error("Mobile number +91XXXXXXXXXX format mein dalein.");
-  }
-
-  if (!recaptchaVerifier || recaptchaContainerId !== containerId) {
-    if (recaptchaVerifier) {
-      try { recaptchaVerifier.clear(); } catch (_) {}
-    }
-    recaptchaVerifier = new RecaptchaVerifier(auth, containerId, { size: "normal" });
-    recaptchaContainerId = containerId;
+export async function updateAccountEmail(newEmail, { username, centreCode } = {}) {
+  const cleanEmail = String(newEmail || "").trim();
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw new Error("Valid email address dalein.");
   }
 
   const user = auth.currentUser;
-  if (user && typeof linkWithPhoneNumber === "function") {
-    try {
-      pendingConfirmation = await linkWithPhoneNumber(user, phone, recaptchaVerifier);
-      return true;
-    } catch (e) {
-      // If already linked or provider conflict, fall back to signInWithPhoneNumber verification
-      if (e?.code !== "auth/provider-already-linked" && e?.code !== "auth/credential-already-in-use") {
-        pendingConfirmation = await signInWithPhoneNumber(auth, phone, recaptchaVerifier);
-        return true;
-      }
-    }
-  }
+  let verificationSent = false;
 
-  pendingConfirmation = await signInWithPhoneNumber(auth, phone, recaptchaVerifier);
-  return true;
-}
-
-export async function verifyPhoneOtpAndSave(otpCode, { email, phone, username, centreCode } = {}) {
-  const code = String(otpCode || "").trim();
-  const cleanEmail = String(email || "").trim();
-  const cleanPhone = String(phone || "").trim();
-
-  if (!cleanEmail || !cleanEmail.includes("@")) {
-    throw new Error("Valid Email mandatory hai.");
-  }
-  if (!pendingConfirmation) {
-    throw new Error("Pehle Send OTP dabayein.");
-  }
-  if (!/^\d{4,8}$/.test(code)) {
-    throw new Error("Valid OTP dalein.");
-  }
-
-  await pendingConfirmation.confirm(code);
-
-  const user = auth.currentUser;
-  if (user && cleanEmail && user.email !== cleanEmail) {
-    try {
-      await updateEmail(user, cleanEmail);
-    } catch (_) {
-      // Keep profile email saved even if re-auth is needed for Auth email change
+  if (user) {
+    if (user.email !== cleanEmail) {
+      await verifyBeforeUpdateEmail(user, cleanEmail);
+      verificationSent = true;
+    } else if (!user.emailVerified) {
+      await sendEmailVerification(user);
+      verificationSent = true;
     }
   }
 
@@ -188,18 +138,25 @@ export async function verifyPhoneOtpAndSave(otpCode, { email, phone, username, c
   const cCode = String(centreCode || currentSessionMeta?.centreCode || "819");
   const patch = {
     email: cleanEmail,
-    phone: cleanPhone,
-    phoneVerified: true,
-    updatedAt: new Date().toISOString()
+    emailUpdatedAt: new Date().toISOString()
   };
 
   if (uKey) await update(ref(rtdb, `users/${uKey}`), patch);
   if (cCode) await update(ref(rtdb, `centers/${cCode}/profile`), patch);
 
   if (currentSessionMeta) {
-    currentSessionMeta = { ...currentSessionMeta, email: cleanEmail, phone: cleanPhone };
+    currentSessionMeta = { ...currentSessionMeta, email: cleanEmail };
   }
-  pendingConfirmation = null;
+
+  return { email: cleanEmail, verificationSent };
+}
+
+export async function sendAccountPasswordReset(email) {
+  const cleanEmail = String(email || "").trim();
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw new Error("Pehle valid email update/save karein.");
+  }
+  await sendPasswordResetEmail(auth, cleanEmail);
   return true;
 }
 
@@ -218,5 +175,3 @@ export async function updateAccountPassword(newPassword, username = "") {
   }
   return true;
 }
-
-export { PhoneAuthProvider };
