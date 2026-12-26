@@ -126,17 +126,20 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       .seat-rows-box { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
       .seat-room-list { max-height: 300px; overflow: auto; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; margin-top: 8px; }
       .seat-preview { width: 100%; margin-top: 14px; border: 1.5px solid #0f172a; border-radius: 10px; padding: 16px; background: #fff; color: #000; }
-      .seating-page-sheet { border: 1.8px solid #000; border-radius: 3px; padding: 8px 10px; background: #fff; page-break-inside: avoid; }
+      .seating-page-sheet { padding: 6px 4px; background: #fff; page-break-inside: avoid; }
       .seating-sheet-hdr { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; border-bottom: 1.5px solid #000; padding-bottom: 4px; margin-bottom: 5px; }
       .seating-hdr-left { font-size: 15px; font-weight: 700; white-space: nowrap; }
       .seating-hdr-center { font-size: 13px; font-weight: 700; text-align: center; flex: 1; }
       .seating-hdr-right { font-size: 12.5px; font-weight: 700; white-space: nowrap; text-align: right; }
-      .seating-code-line { display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; line-height: 1.35; margin-bottom: 6px; }
+      .seating-code-line { display: flex; flex-direction: column; gap: 2px; font-size: 12px; line-height: 1.35; margin-bottom: 6px; }
       .seating-code-row { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .seating-cols-grid { display: grid; gap: 12px; }
       .seating-col-hdr { font-size: 13.5px; font-weight: 700; border-bottom: 1.5px solid #000; padding-bottom: 3px; margin-bottom: 4px; text-align: center; }
-      .seating-col-item { font-size: 13.5px; line-height: 1.45; text-align: center; }
-      .seating-col-item b { font-size: 14px; }
+      .seating-col-item { font-size: 11px; line-height: 1.48; text-align: center; }
+      .seating-col-item b { font-size: 14px; font-weight: 700; letter-spacing: 0.2px; }
+      .seating-col-item small { font-size: 11px; }
+      .seating-cut-divider { position: relative; border-top: 1.5px dashed #000; margin: 16px 0; text-align: center; }
+      .seating-cut-divider span { position: relative; top: -11px; background: #fff; padding: 0 8px; font-size: 14px; }
       .code-order-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px; margin-top: 8px; }
       .code-order-card { border: 1px solid #cbd5e1; border-radius: 7px; padding: 8px 10px; background: #fff; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
     </style>
@@ -468,7 +471,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       const rNo = i + 1;
       const list = byRow.get(rNo) || [];
       const itemsHtml = list
-        .map((st) => `<div class="seating-col-item"><b>${esc(st.roll)}</b> (${esc(st.code)})</div>`)
+        .map((st) => `<div class="seating-col-item"><b>${esc(st.roll)}</b> <small>(${esc(st.code)})</small></div>`)
         .join("");
       return `
         <div class="seating-col">
@@ -491,6 +494,14 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     `;
   }
 
+  function joinSheetsWithCut(list) {
+    return list.map((html, idx) =>
+      idx < list.length - 1
+        ? `${html}<div class="seating-cut-divider"><span>✂</span></div>`
+        : html
+    ).join("");
+  }
+
   function renderPreview() {
     const byRoom = {};
     seatingRecords.forEach((r) => {
@@ -510,7 +521,8 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       if (!roomCopiesMap[rName]) roomCopiesMap[rName] = defCopies;
     });
 
-    builtHtml = Object.values(roomSingleHtmlMap).join("");
+    const sheetsList = Object.values(roomSingleHtmlMap);
+    builtHtml = joinSheetsWithCut(sheetsList);
     container.querySelector("#spPreviewArea").innerHTML = builtHtml || `<p style="color:#64748b;">Koi room seating plan mein add nahi hai.</p>`;
     container.querySelector("#spSummaryText").textContent =
       `${Object.keys(roomSingleHtmlMap).length} rooms (${seatingRecords.length} seats) • Source: ${planSource}`;
@@ -716,7 +728,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     const chunkSize = 3;
     const pagesHtml = [];
     for (let i = 0; i < sheets.length; i += chunkSize) {
-      const chunk = sheets.slice(i, i + chunkSize).join("");
+      const chunk = joinSheetsWithCut(sheets.slice(i, i + chunkSize));
       const isLast = i + chunkSize >= sheets.length;
       pagesHtml.push(
         `<div class="seat-print-page" style="${isLast ? "" : "page-break-after:always;"}">${chunk}</div>`
@@ -729,17 +741,20 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       body{font-family:Arial,sans-serif;color:#000;margin:0;}
       .seat-print-page{min-height:calc(100vh - 12mm);display:flex;flex-direction:column;justify-content:space-evenly;gap:8px;box-sizing:border-box;}
       .seat-print-page:last-child{page-break-after:auto;}
-      .seating-page-sheet{border:1.8px solid #000;padding:8px 10px;page-break-inside:avoid;}
+      .seating-page-sheet{padding:6px 4px;page-break-inside:avoid;}
       .seating-sheet-hdr{display:flex;align-items:baseline;justify-content:space-between;gap:10px;border-bottom:1.5px solid #000;padding-bottom:4px;margin-bottom:5px;}
       .seating-hdr-left{font-size:15px;font-weight:700;white-space:nowrap;}
       .seating-hdr-center{font-size:13px;font-weight:700;text-align:center;flex:1;}
       .seating-hdr-right{font-size:12.5px;font-weight:700;white-space:nowrap;text-align:right;}
-      .seating-code-line{display:flex;flex-direction:column;gap:2px;font-size:12.5px;line-height:1.35;margin-bottom:6px;}
+      .seating-code-line{display:flex;flex-direction:column;gap:2px;font-size:12px;line-height:1.35;margin-bottom:6px;}
       .seating-code-row{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
       .seating-cols-grid{display:grid;gap:12px;}
       .seating-col-hdr{font-size:13.5px;font-weight:700;border-bottom:1.5px solid #000;padding-bottom:3px;margin-bottom:4px;text-align:center;}
-      .seating-col-item{font-size:13.5px;line-height:1.45;text-align:center;}
-      .seating-col-item b{font-size:14px;}
+      .seating-col-item{font-size:11px;line-height:1.48;text-align:center;}
+      .seating-col-item b{font-size:14px;font-weight:700;letter-spacing:0.2px;}
+      .seating-col-item small{font-size:11px;}
+      .seating-cut-divider{position:relative;border-top:1.5px dashed #000;margin:14px 0;text-align:center;}
+      .seating-cut-divider span{position:relative;top:-11px;background:#fff;padding:0 8px;font-size:14px;}
     </style></head><body>${pagesHtml.join("") || builtHtml}<script>setTimeout(()=>window.print(),300)<\/script></body></html>`);
     w.document.close();
   });
