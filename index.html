@@ -6,7 +6,7 @@
   <title>MDU Exam Portal</title>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
   <style>
-    * { box-sizing: border-box; }
+    *, *::before, *::after { box-sizing: border-box; }
     body { font-family: Arial, sans-serif; margin: 0; background: #f4f6f9; color: #1f2937; }
     .login-wrap { max-width: 480px; margin: 72px auto; padding: 0 16px; }
     .card { background: #fff; border-radius: 10px; padding: 18px; box-shadow: 0 2px 10px rgba(0,0,0,0.06); margin-bottom: 14px; }
@@ -138,6 +138,7 @@
 
   <script type="module">
     import { loginCenter, logoutCenter, watchAuth } from "./auth/auth.service.js";
+    import { setSessionContext } from "./services/center-db.service.js";
     import { loadMastersSummary } from "./services/masters.service.js";
     import { mountMasterControl } from "./modules/master-control.ui.js";
     import { mountSeatingStudio } from "./modules/seating.ui.js";
@@ -325,7 +326,8 @@
       e.preventDefault();
       document.getElementById("loginError").textContent = "";
       try {
-        await loginCenter(document.getElementById("username").value.trim(), document.getElementById("password").value);
+        const prof = await loginCenter(document.getElementById("username").value.trim(), document.getElementById("password").value);
+        if (prof) setSessionContext({ centreCode: prof.centreCode, username: prof.username });
       } catch (err) { document.getElementById("loginError").textContent = err.message || "Login failed"; }
     });
 
@@ -333,6 +335,7 @@
       emailUpdatedForSession = false;
       if (unmountActive) { unmountActive(); unmountActive = null; }
       activeController = null;
+      setSessionContext({ centreCode: "", username: "" });
       await logoutCenter();
     });
 
@@ -341,18 +344,22 @@
       activeController = null;
       activeProfile = profile;
       if (!profile) {
+        setSessionContext({ centreCode: "", username: "" });
         appShell.classList.add("hidden");
         loginCard.classList.remove("hidden");
         return;
       }
+      setSessionContext({ centreCode: profile.centreCode, username: profile.username });
       loginCard.classList.add("hidden");
       appShell.classList.remove("hidden");
       document.getElementById("collegeTitle").textContent = profile.collegeName || profile.username;
       document.getElementById("centerMeta").textContent =
         `User: ${profile.username} | Centre Code: ${profile.centreCode || "-"}`;
 
-      const summary = await loadMastersSummary(profile.username);
-      window.mduPortal.setCounts(summary);
+      try {
+        const summary = await loadMastersSummary(profile.username);
+        window.mduPortal.setCounts(summary);
+      } catch (_) {}
       openView(activeView || "master");
     });
   </script>
