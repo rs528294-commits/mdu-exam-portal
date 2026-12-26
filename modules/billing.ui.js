@@ -1,10 +1,3 @@
-Agar pichhla `billing.ui.js` paste karne ke baad bhi `billing module load error: mod[exportName] is not a function` aa raha hai, to matlab **export name ka issue nahi**, balki **import path ya dependency (`center-db.service.js` / `master-control.service.js`)** fail hone ki wajah se module evaluate hi nahi ho pa raha, ya phir `app.js` kisi aur file/export se load kar raha hai.
-
-Neeche **`modules/billing.ui.js`** ka **self-contained (zero extra service-import crash)** version hai — isme `firebase-database.js` se direct read/write aur `window.mduPortal` fallback hai, aur saath mein `default` + named exports hain. Isse poora file replace karke `Ctrl + Shift + R` se hard reload karein.
-
-### Complete `modules/billing.ui.js`
-
-```javascript
 import { ref, get, set } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { rtdb } from "../config/firebase-config.js";
 
@@ -176,7 +169,7 @@ function flattenDutyRecords(rawDuty) {
   return out;
 }
 
-export function mountBillingBoard(container, ctx = {}) {
+export function mountBillingModule(container, ctx = {}) {
   const prof = window.mduPortal?.getProfile?.() || {};
   const centreCode = String(ctx.centreCode || prof.centreCode || "819").trim();
   const userKey = normUser(ctx.username || prof.username || "pawan");
@@ -636,10 +629,6 @@ export function mountBillingBoard(container, ctx = {}) {
   return () => {};
 }
 
-export const mountBillingStudio = mountBillingBoard;
-export const mountBilling = mountBillingBoard;
-export const initBilling = mountBillingBoard;
-export const renderBilling = mountBillingBoard;
-export default mountBillingBoard;
-
-```
+export const mountBillingBoard = mountBillingModule;
+export const mountBillingStudio = mountBillingModule;
+export default mountBillingModule;
