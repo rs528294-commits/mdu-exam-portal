@@ -1,17 +1,18 @@
+import { ref, get, set, remove, onValue } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { rtdb } from "../config/firebase-config.js";
 import {
-  subscribeMemoShift,
-  saveMemoCodeState,
-  saveAllMemoCodesForShift,
-  clearMemoShift,
-  importLegacyMemoAndLocksFromWorkbook
-} from "../services/memo.service.js";
-import { loadExamDayStudents, normalizeDateISO } from "../services/seating.service.js";
+  getMyCentreCode,
+  getMyUsername,
+  normDateISO,
+  normShift,
+  cleanCode,
+  isTruthy,
+  makeFrameKey
+} from "../services/center-db.service.js";
+import { loadExamDayStudents } from "../services/seating.service.js";
 import {
-  subscribeFrameLocks,
   saveFrameModuleLock,
-  subscribeFrameCodeLocks,
-  saveFrameCodeLock,
-  normalizeQpid
+  saveFrameCodeLock
 } from "../services/master-control.service.js";
 
 function esc(v) {
@@ -23,695 +24,670 @@ function esc(v) {
 }
 
 function fmtDate(iso) {
-  const p = String(iso || "").split("-");
-  return p.length === 3 && p[0].length === 4 ? `${p[2]}-${p[1]}-${p[0]}` : iso || "";
+  const d = normDateISO(iso);
+  const p = d.split("-");
+  return p.length === 3 && p[0].length === 4 ? `${p[2]}-${p[1]}-${p[0]}` : d || "";
 }
 
-function normRoll(r) {
-  return String(r ?? "").trim().replace(/^0+/, "");
-}
-
-function isLockedFlag(entry) {
-  if (entry === true || entry === 1) return true;
-  if (!entry || typeof entry !== "object") return false;
-  const v = entry.locked ?? entry.isLocked ?? entry.IsLocked;
-  return v === true || v === 1 || String(v).toLowerCase() === "true" || String(v).toLowerCase() === "yes";
-}
-
-function findCodeLockEntry(codeLocks, code) {
-  if (!codeLocks || typeof codeLocks !== "object") return undefined;
-  const clean = normalizeQpid(code);
-  if (codeLocks[clean] !== undefined) return codeLocks[clean];
-  if (codeLocks[code] !== undefined) return codeLocks[code];
-  const entry = Object.entries(codeLocks).find(([k]) => normalizeQpid(k) === clean);
-  return entry ? entry[1] : undefined;
-}
-
-function numberToWords(num) {
-  const n = parseInt(num, 10);
-  if (Number.isNaN(n)) return "";
+function numToWords(num) {
+  const n = Math.max(0, Math.floor(Number(num) || 0));
   if (n === 0) return "Zero";
-  const ones = ["", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen"];
+  const ones = ["", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten",
+    "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen"];
   const tens = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"];
-  if (n < 20) return ones[n];
-  if (n < 100) return tens[Math.floor(n / 10)] + (n % 10 ? " " + ones[n % 10] : "");
-  if (n < 1000) return ones[Math.floor(n / 100)] + " Hundred" + (n % 100 ? " " + numberToWords(n % 100) : "");
-  if (n < 100000) return numberToWords(Math.floor(n / 1000)) + " Thousand" + (n % 1000 ? " " + numberToWords(n % 1000) : "");
-  return String(n);
+  const two = (x) => (x < 20 ? ones[x] : tens[Math.floor(x / 10)] + (x % 10 ? " " + ones[x % 10] : ""));
+  const three = (x) => (x < 100 ? two(x) : ones[Math.floor(x / 100)] + " Hundred" + (x % 100 ? " " + two(x % 100) : ""));
+  let out = "";
+  let rem = n;
+  if (rem >= 100000) { out += two(Math.floor(rem / 100000)) + " Lakh "; rem %= 100000; }
+  if (rem >= 1000) { out += two(Math.floor(rem / 1000)) + " Thousand "; rem %= 1000; }
+  if (rem > 0) out += three(rem);
+  return out.trim();
+}
+
+function memoPairKey(roll, code) {
+  return `${String(roll ?? "").trim()}_${cleanCode(code)}`;
 }
 
 export function mountMemoBoard(container, { username, frame, onCounts }) {
-  let activeDate = normalizeDateISO(frame?.date) || new Date().toISOString().slice(0, 10);
-  let activeShift = frame?.shift || "Morning";
+  let activeDate = normDateISO(frame?.date) || new Date().toISOString().slice(0, 10);
+  let activeShift = normShift(frame?.shift || "Morning");
+  let loadSeq = 0;
+
+  let globalMemoLocked = false;
+  let codeLocksMap = {};
+  let savedCodesSet = new Set();
 
   let dayData = { strength: {}, students: [] };
-  let statusMap = {};
-  let strayMap = {};
-  let umcMap = {};
-  let extraMap = {};
-  let savedCodes = new Set();
-  let frameLocks = {};
-  let codeLocks = {};
-  let filterCode = "ALL";
-  let pendingWorkbook = null;
+  let statusMap = {};     // key -> 'P' | 'A'
+  let strayMap = {};      // key -> boolean
+  let umcMap = {};        // key -> boolean
+  let extraSheetMap = {}; // key -> boolean
 
-  let unsubMemo = null;
+  const userKey = String(username || getMyUsername() || "default").trim().toLowerCase();
+  const placeKey = `mdu_exam_place_${userKey}`;
+  const profNameKey = `mdu_proforma_name_${userKey}`;
+  const profMobKey = `mdu_proforma_mob_${userKey}`;
+
   let unsubLocks = null;
   let unsubCodeLocks = null;
   let unsubFrame = null;
   let destroyed = false;
 
-  const metaKey = (k) => `mdu_memo_${k}_${String(username || "default").toLowerCase()}`;
-
   container.innerHTML = `
     <style>
-      .memo-cards-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; margin-bottom: 10px; }
-      .memo-code-card { margin: 0 !important; display: flex; flex-direction: column; gap: 6px; }
-      .memo-code-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
-      .memo-code-stats { font-size: 12px; color: #334155; white-space: nowrap; }
-      .memo-code-actions { display: flex; gap: 6px; align-items: center; flex-wrap: nowrap; }
-      .memo-code-actions button { white-space: nowrap; flex: 1; }
-      .memo-table { width: 100%; border-collapse: collapse; table-layout: fixed; margin: 0; }
-      .memo-table th, .memo-table td { padding: 7px 8px; vertical-align: middle; overflow: hidden; text-overflow: ellipsis; }
-      .memo-table th.chk-col, .memo-table td.chk-col { text-align: center; width: 92px; }
-      .memo-table input[type="checkbox"] { width: 16px; height: 16px; margin: 0; cursor: pointer; }
+      .memo-wrap { display: flex; flex-direction: column; gap: 12px; }
+      .memo-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px; }
+      .memo-card { border: 1.5px solid #0284c7; background: #f0f9ff; border-radius: 8px; padding: 8px 10px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+      .memo-card.locked { border-color: #dc2626; background: #fef2f2; }
+      .memo-strip { display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between; background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px 12px; font-size: 13px; font-weight: 700; }
+      .memo-table-box { max-height: 400px; overflow: auto; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; }
+      .roll-p { color: #15803d; font-weight: 700; }
+      .roll-a { color: #b91c1c; font-weight: 700; text-decoration: line-through; background: #fee2e2; padding: 2px 5px; border-radius: 4px; }
+      .memo-preview-box { margin-top: 14px; border: 1.5px solid #0f172a; border-radius: 10px; padding: 14px; background: #fff; color: #000; }
+      .memo-sheet { border: 1.5px solid #000; padding: 16px 22px; margin-bottom: 14px; background: #fff; color: #000; font-family: "Times New Roman", serif; position: relative; page-break-inside: avoid; }
+      .memo-watermark { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%) rotate(-32deg); font-size: 110px; font-weight: 900; color: rgba(0,0,0,0.1); pointer-events: none; user-select: none; }
     </style>
-
-    <div class="subbox">
-      <div class="row" style="justify-content:space-between;">
-        <div class="row">
-          <h3 style="margin:0;">Live Memo &amp; Absentee Board</h3>
-          <span id="memoBadge" class="badge badge-base">No Data</span>
-          <span id="memoFrameChip" class="badge badge-base">${esc(fmtDate(activeDate))} (${esc(activeShift)})</span>
-        </div>
-        <div class="row">
-          <button type="button" id="memoSaveAllBtn">Save All Memos</button>
-          <button type="button" id="memoGlobalLockBtn" class="warn">Global Memo Lock</button>
-        </div>
-      </div>
-    </div>
 
     <div class="subbox row" style="justify-content:space-between;">
       <div class="row">
-        <label class="small fw-bold">Legacy Excel Backfill (.xlsx):
-          <input type="file" id="memoLegacyFile" accept=".xlsx,.xls" />
-        </label>
-        <button type="button" id="memoPreviewLegacyBtn" class="ghost">Preview Import</button>
-        <button type="button" id="memoApplyLegacyBtn" class="secondary" disabled>Import to RTDB</button>
+        <h3 style="margin:0;">3. Live Memo &amp; Absentee Board</h3>
+        <span id="memoFrameBadge" class="badge badge-base">${esc(fmtDate(activeDate))} (${esc(activeShift)})</span>
+        <span id="memoStatusBadge" class="badge badge-base">No Data Loaded</span>
       </div>
-      <span id="memoLegacySummary" class="small"></span>
+      <div class="row">
+        <input id="memoDateInput" type="date" value="${esc(activeDate)}" />
+        <select id="memoShiftInput">
+          <option value="Morning" ${activeShift === "Morning" ? "selected" : ""}>Morning</option>
+          <option value="Evening" ${activeShift === "Evening" ? "selected" : ""}>Evening</option>
+        </select>
+        <button type="button" id="memoLoadBtn" class="secondary">Load Data</button>
+        <button type="button" id="memoSaveAllBtn">Save All Memos</button>
+        <button type="button" id="memoLockBtn" class="warn">Global Memo Lock</button>
+      </div>
     </div>
 
     <div id="memoErr" class="err"></div>
     <div id="memoOk" class="ok"></div>
 
-    <div id="memoSavedBanner" class="subbox row hidden" style="justify-content:space-between;">
-      <span id="memoSavedText" class="small fw-bold"></span>
-      <button type="button" id="memoResetBtn" class="ghost">Reset All to Present (Clear)</button>
+    <div id="memoAlertBox" class="subbox row hidden" style="justify-content:space-between;background:#eff6ff;border-color:#93c5fd;">
+      <span id="memoAlertText" class="small fw-bold">Saved Memo record loaded.</span>
+      <button type="button" id="memoResetBtn" class="warn">Reset All to Present (Clear)</button>
     </div>
 
-    <div class="subbox row">
-      <label class="small fw-bold">QPID Filter:
-        <select id="memoCodeFilter"><option value="ALL">All Paper Codes</option></select>
-      </label>
-      <label class="small fw-bold">Station:
-        <input id="memoPlace" value="Sampla" style="width:130px;" />
-      </label>
-      <label class="small fw-bold">Officer Name:
-        <input id="memoOfficerName" placeholder="Centre Supdt. / Clerk" style="width:200px;" />
-      </label>
-      <label class="small fw-bold">Mobile:
-        <input id="memoOfficerMobile" placeholder="10-digit Mobile" style="width:140px;" />
-      </label>
+    <div class="subbox row" style="align-items:flex-end;">
+      <div style="flex:1;min-width:190px;">
+        <label class="small fw-bold">Filter by Paper Code:</label>
+        <select id="memoCodeFilter" style="width:100%;"><option value="ALL">All Paper Codes (Batch)</option></select>
+      </div>
+      <div style="width:150px;">
+        <label class="small fw-bold">Place / Station:</label>
+        <input id="memoPlaceInput" type="text" value="Sampla" style="width:100%;" />
+      </div>
+      <div style="flex:1;min-width:210px;">
+        <label class="small fw-bold">Proforma: Centre Supdt. / Clerk:</label>
+        <input id="memoOfficerName" type="text" placeholder="Dr. Jaipal / Sh. Anand Singh" style="width:100%;" />
+      </div>
+      <div style="width:170px;">
+        <label class="small fw-bold">Proforma: Mobile No.:</label>
+        <input id="memoOfficerMob" type="text" placeholder="10-digit Mobile" style="width:100%;" />
+      </div>
     </div>
 
-    <div id="memoCodeCards" class="memo-cards-grid"></div>
-    <div id="memoCountsStrip" class="subbox row" style="justify-content:space-between;"></div>
+    <div id="memoCodeCards" class="memo-cards"></div>
+    <div id="memoCountsStrip" class="memo-strip"></div>
 
-    <div style="max-height:380px;overflow:auto;border:1px solid #e2e8f0;border-radius:8px;">
-      <table class="memo-table">
+    <div class="memo-table-box">
+      <table>
         <thead>
           <tr>
-            <th style="width:120px;">Roll Number</th>
-            <th style="width:95px;">QPID</th>
+            <th>Roll Number</th>
+            <th>Paper Code</th>
             <th>Student Name</th>
-            <th class="chk-col">Present</th>
-            <th class="chk-col">Stray</th>
-            <th class="chk-col">UMC</th>
-            <th class="chk-col">Extra Sheet</th>
+            <th>Attendance (Tick = Present)</th>
+            <th>Stray Case</th>
+            <th>UMC</th>
+            <th>Extra Sheet (UMC)</th>
           </tr>
         </thead>
         <tbody id="memoTableBody"></tbody>
       </table>
     </div>
 
-    <div class="subbox row" style="justify-content:center;margin-top:12px;">
-      <button type="button" id="memoPrintBtn">Print Official Memos (+ Proforma)</button>
-      <button type="button" id="memoProformaPrintBtn" class="secondary">Print Proforma Only</button>
-      <button type="button" id="memoProformaExcelBtn" class="ghost">Download Proforma (.xlsx)</button>
+    <div class="row" style="justify-content:center;margin-top:8px;">
+      <button type="button" id="memoPrintAllBtn">Print Official Memos (+ Proforma)</button>
+      <button type="button" id="memoPrintProfBtn" class="secondary">Print Proforma Only</button>
+      <button type="button" id="memoExcelProfBtn" class="ghost">Download Proforma Excel (.xlsx)</button>
     </div>
 
-    <div id="memoPreviewArea" style="margin-top:14px;"></div>
+    <div class="memo-preview-box">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+        <strong>Official Memo &amp; Proforma Preview</strong>
+        <span class="small" id="memoPreviewMeta">0 codes</span>
+      </div>
+      <div id="memoPreviewArea"></div>
+    </div>
   `;
 
   const setErr = (m) => { container.querySelector("#memoErr").textContent = m || ""; if (m) container.querySelector("#memoOk").textContent = ""; };
   const setOk = (m) => { container.querySelector("#memoOk").textContent = m || ""; if (m) container.querySelector("#memoErr").textContent = ""; };
 
-  const mKey = (roll, code) => `${String(roll).trim()}_${normalizeQpid(code)}`;
-  const isGlobalLocked = () => isLockedFlag(frameLocks?.memo);
-  const isCodeLocked = (code) => isGlobalLocked() || isLockedFlag(findCodeLockEntry(codeLocks, code));
-
-  const placeEl = container.querySelector("#memoPlace");
+  const dateEl = container.querySelector("#memoDateInput");
+  const shiftEl = container.querySelector("#memoShiftInput");
+  const loadBtn = container.querySelector("#memoLoadBtn");
+  const placeEl = container.querySelector("#memoPlaceInput");
   const offNameEl = container.querySelector("#memoOfficerName");
-  const offMobEl = container.querySelector("#memoOfficerMobile");
-  try {
-    placeEl.value = localStorage.getItem(metaKey("place")) || "Sampla";
-    offNameEl.value = localStorage.getItem(metaKey("off_name")) || "";
-    offMobEl.value = localStorage.getItem(metaKey("off_mob")) || "";
-  } catch (_) {}
+  const offMobEl = container.querySelector("#memoOfficerMob");
+  const filterEl = container.querySelector("#memoCodeFilter");
 
-  function saveMeta() {
+  function loadMetaInputs() {
     try {
-      localStorage.setItem(metaKey("place"), placeEl.value.trim() || "Sampla");
-      localStorage.setItem(metaKey("off_name"), offNameEl.value.trim());
-      localStorage.setItem(metaKey("off_mob"), offMobEl.value.trim());
+      placeEl.value = localStorage.getItem(placeKey) || "Sampla";
+      offNameEl.value = localStorage.getItem(profNameKey) || "";
+      offMobEl.value = localStorage.getItem(profMobKey) || "";
+    } catch (_) {}
+  }
+
+  function saveMetaInputs() {
+    try {
+      localStorage.setItem(placeKey, (placeEl.value || "Sampla").trim());
+      localStorage.setItem(profNameKey, (offNameEl.value || "").trim());
+      localStorage.setItem(profMobKey, (offMobEl.value || "").trim());
     } catch (_) {}
     renderPreview();
   }
-  [placeEl, offNameEl, offMobEl].forEach((el) => el.addEventListener("input", saveMeta));
 
-  // Legacy Excel dry-run preview & import
-  const legacyFileEl = container.querySelector("#memoLegacyFile");
-  const legacySumEl = container.querySelector("#memoLegacySummary");
-  const applyLegacyBtn = container.querySelector("#memoApplyLegacyBtn");
+  function isCodeLocked(code) {
+    const c = cleanCode(code);
+    return globalMemoLocked || Boolean(codeLocksMap[c]?.locked);
+  }
 
-  container.querySelector("#memoPreviewLegacyBtn").addEventListener("click", () => {
-    const file = legacyFileEl.files?.[0];
-    if (!file) return setErr("Pehle legacy Excel file chunein.");
-    if (typeof window.XLSX === "undefined") return setErr("SheetJS (XLSX) load nahi hui.");
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      try {
-        const wb = window.XLSX.read(new Uint8Array(ev.target.result), { type: "array" });
-        const targetUser = String(username || "").trim().toLowerCase();
-        const matchUser = (row) => {
-          const ru = String(row?.Username ?? row?.username ?? "").trim().toLowerCase();
-          return !targetUser || !ru || ru === targetUser;
-        };
-        const mRows = wb.Sheets.Memo_State_Store ? window.XLSX.utils.sheet_to_json(wb.Sheets.Memo_State_Store).filter(matchUser) : [];
-        const lRows = wb.Sheets.Locks_Master ? window.XLSX.utils.sheet_to_json(wb.Sheets.Locks_Master).filter(matchUser) : [];
-        const cRows = wb.Sheets.Code_Locks_Master ? window.XLSX.utils.sheet_to_json(wb.Sheets.Code_Locks_Master).filter(matchUser) : [];
-        pendingWorkbook = wb;
-        applyLegacyBtn.disabled = false;
-        legacySumEl.textContent = `Preview (${username || "all"}): Memo rows ${mRows.length}, Locks ${lRows.length}, Code Locks ${cRows.length}`;
-        setOk("Dry-run ready. Verify count aur 'Import to RTDB' dabayein.");
-      } catch (e) {
-        pendingWorkbook = null;
-        applyLegacyBtn.disabled = true;
-        setErr(e.message || "Excel read failed.");
-      }
-    };
-    reader.readAsArrayBuffer(file);
-  });
-
-  applyLegacyBtn.addEventListener("click", async () => {
-    if (!pendingWorkbook) return setErr("Pehle Preview Import karein.");
-    try {
-      const res = await importLegacyMemoAndLocksFromWorkbook(pendingWorkbook, username);
-      applyLegacyBtn.disabled = true;
-      pendingWorkbook = null;
-      legacyFileEl.value = "";
-      setOk(`Imported: ${res.memoGroupsImported} memo groups, ${res.locksImported} locks, ${res.codeLocksImported} code locks.`);
-    } catch (e) {
-      setErr(e.message || "Import failed.");
-    }
-  });
+  function setStatusBadge(text, cls = "badge-base") {
+    const b = container.querySelector("#memoStatusBadge");
+    b.className = `badge ${cls}`;
+    b.textContent = text;
+  }
 
   function buildCodePayload(code) {
-    const clean = normalizeQpid(code);
+    const c = cleanCode(code);
+    const list = dayData.students.filter((st) => cleanCode(st.code) === c);
     const out = {};
-    dayData.students
-      .filter((s) => normalizeQpid(s.code) === clean)
-      .forEach((s) => {
-        const k = mKey(s.roll, clean);
-        const isPresent = statusMap[k] !== "A";
-        const isUmc = umcMap[k] === true;
-        out[s.roll] = {
-          status: isPresent ? "P" : "A",
-          isStray: strayMap[k] === true,
-          isUmc,
-          hasExtraSheet: isPresent && isUmc && extraMap[k] === true,
-          name: s.name || "",
-          course: (s.course || "") + (s.sem ? ` Sem-${s.sem}` : ""),
-          subject: s.subject || ""
-        };
-      });
+    list.forEach((st) => {
+      const k = memoPairKey(st.roll, c);
+      const isPresent = statusMap[k] !== "A";
+      const isUmc = Boolean(umcMap[k]);
+      out[st.roll] = {
+        status: isPresent ? "P" : "A",
+        isStray: Boolean(strayMap[k]),
+        isUmc,
+        hasExtraSheet: isPresent && isUmc && Boolean(extraSheetMap[k]),
+        name: st.name || "",
+        course: (st.course || "") + (st.sem ? ` Sem-${st.sem}` : ""),
+        subject: st.subject || ""
+      };
+    });
     return out;
   }
 
-  function renderLockButtons() {
-    const gBtn = container.querySelector("#memoGlobalLockBtn");
-    const locked = isGlobalLocked();
-    gBtn.className = locked ? "secondary" : "warn";
-    gBtn.textContent = locked ? "Global Memo Locked" : "Global Memo Lock";
-    container.querySelector("#memoSaveAllBtn").disabled = locked;
-    container.querySelector("#memoResetBtn").disabled = locked || Object.values(codeLocks || {}).some((x) => isLockedFlag(x));
+  async function syncAnswerSheetLog() {
+    const code = await getMyCentreCode();
+    const fk = makeFrameKey(activeDate, activeShift);
+    let presentCount = 0;
+    let extraCount = 0;
+    const extraRolls = new Set();
+
+    dayData.students.forEach((st) => {
+      const k = memoPairKey(st.roll, st.code);
+      const isPresent = statusMap[k] !== "A";
+      const isUmc = Boolean(umcMap[k]);
+      if (isPresent) presentCount++;
+      if (isPresent && isUmc && extraSheetMap[k]) {
+        extraCount++;
+        extraRolls.add(st.roll);
+      }
+    });
+
+    await set(ref(rtdb, `centers/${code}/answerSheetLog/${fk}`), {
+      username: username || getMyUsername(),
+      date: activeDate,
+      shift: activeShift,
+      presentCount,
+      extraSheetCount: extraCount,
+      totalConsumed: presentCount + extraCount,
+      extraRolls: [...extraRolls].join(", ") || "None",
+      updatedAt: new Date().toISOString()
+    });
   }
 
-  function renderCodeCards() {
-    const wrap = container.querySelector("#memoCodeCards");
-    const codes = Object.keys(dayData.strength || {});
-    if (!codes.length) { wrap.innerHTML = "<small>No scheduled QPIDs for this frame.</small>"; return; }
+  async function saveCodeToRTDB(code, silent = false) {
+    const c = cleanCode(code);
+    if (isCodeLocked(c)) {
+      if (!silent) setErr(`QPID ${c} locked hai.`);
+      return;
+    }
+    const centreCode = await getMyCentreCode();
+    const fk = makeFrameKey(activeDate, activeShift);
+    const payload = buildCodePayload(c);
+    await set(ref(rtdb, `centers/${centreCode}/memos/${fk}/${c}`), {
+      username: username || getMyUsername(),
+      date: activeDate,
+      shift: activeShift,
+      paperCode: c,
+      students: payload,
+      updatedAt: new Date().toISOString()
+    });
+    savedCodesSet.add(c);
+    await syncAnswerSheetLog();
+    renderCards();
+    setStatusBadge(`Saved QPID ${c}`, "badge-base");
+    if (!silent) setOk(`QPID ${c} memo saved.`);
+  }
 
-    wrap.innerHTML = codes.map((rawCode) => {
-      const code = normalizeQpid(rawCode);
-      const list = dayData.students.filter((s) => normalizeQpid(s.code) === code);
-      const absent = list.filter((s) => statusMap[mKey(s.roll, code)] === "A").length;
-      const present = list.length - absent;
-      const locked = isCodeLocked(code);
-      const isSaved = savedCodes.has(code);
+  async function saveAllToRTDB() {
+    if (globalMemoLocked) return setErr("Global Memo Lock active hai.");
+    const codes = [...new Set(dayData.students.map((s) => cleanCode(s.code)).filter((c) => !isCodeLocked(c)))];
+    if (!codes.length) return setErr("Save karne ke liye koi unlocked QPID nahi hai.");
+    for (const c of codes) {
+      await saveCodeToRTDB(c, true);
+    }
+    setOk(`All memos saved (${codes.length} QPIDs).`);
+  }
+
+  async function resetAllToPresent() {
+    if (globalMemoLocked || Object.values(codeLocksMap).some((x) => x?.locked)) {
+      return setErr("Pehle locked memos unlock karein.");
+    }
+    if (!confirm("Is Date & Shift ka saved Memo record clear karke sabhi students ko Present karna hai?")) return;
+    const centreCode = await getMyCentreCode();
+    const fk = makeFrameKey(activeDate, activeShift);
+    await remove(ref(rtdb, `centers/${centreCode}/memos/${fk}`));
+    savedCodesSet.clear();
+    dayData.students.forEach((st) => {
+      const k = memoPairKey(st.roll, st.code);
+      statusMap[k] = "P";
+      strayMap[k] = false;
+      umcMap[k] = false;
+      extraSheetMap[k] = false;
+    });
+    await syncAnswerSheetLog();
+    renderCards();
+    renderTable();
+    renderPreview();
+    setOk("Memo cleared & reset to Present.");
+  }
+
+  function renderCards() {
+    const cardsEl = container.querySelector("#memoCodeCards");
+    const codes = Object.keys(dayData.strength || {});
+    if (!codes.length) {
+      cardsEl.innerHTML = `<div class="small" style="color:#64748b;">No active paper codes scheduled.</div>`;
+      container.querySelector("#memoAlertBox").classList.add("hidden");
+      return;
+    }
+
+    cardsEl.innerHTML = codes.map((rawCode) => {
+      const c = cleanCode(rawCode);
+      const locked = isCodeLocked(c);
+      const isSaved = savedCodesSet.has(c);
+      const list = dayData.students.filter((s) => cleanCode(s.code) === c);
+      const abs = list.filter((s) => statusMap[memoPairKey(s.roll, c)] === "A").length;
+      const pres = list.length - abs;
       return `
-        <div class="subbox memo-code-card">
-          <div class="memo-code-head">
-            <b>QPID ${esc(code)}</b>
-            <span>${isSaved ? '<span class="badge badge-base">Saved</span>' : ""} ${locked ? '<span class="badge badge-ov">Locked</span>' : ""}</span>
+        <div class="memo-card ${locked ? "locked" : ""}">
+          <div>
+            <b>QPID ${esc(c)}</b> ${isSaved ? '<span class="badge badge-base">Saved</span>' : ""}
+            <div class="small">Tot: ${list.length} | P: ${pres} | A: ${abs}</div>
           </div>
-          <div class="memo-code-stats">Tot: ${list.length} | P: ${present} | A: ${absent}</div>
-          <div class="memo-code-actions">
-            <button type="button" class="ghost" data-save-code="${esc(code)}" ${locked ? "disabled" : ""}>Save</button>
-            <button type="button" class="ghost" data-lock-code="${esc(code)}">${locked ? "Unlock" : "Lock"}</button>
+          <div class="row">
+            <button type="button" class="ghost mc-save" data-c="${esc(c)}" ${locked ? "disabled" : ""}>Save</button>
+            <button type="button" class="${locked ? "warn" : "secondary"} mc-lock" data-c="${esc(c)}">${locked ? "🔒" : "🔓"}</button>
           </div>
         </div>
       `;
     }).join("");
 
-    wrap.querySelectorAll("[data-save-code]").forEach((btn) =>
-      btn.addEventListener("click", async () => {
-        const code = btn.dataset.saveCode;
-        try {
-          const r = await saveMemoCodeState(activeDate, activeShift, code, buildCodePayload(code), username);
-          savedCodes.add(code);
-          container.querySelector("#memoBadge").textContent = `Saved ${code} (P:${r.presentCount} A:${r.absentCount})`;
-          setOk(`Saved QPID ${code}.`);
-          renderCodeCards();
-        } catch (e) { setErr(e.message); }
-      })
-    );
+    cardsEl.querySelectorAll(".mc-save").forEach((b) => b.addEventListener("click", () => saveCodeToRTDB(b.dataset.c)));
+    cardsEl.querySelectorAll(".mc-lock").forEach((b) => b.addEventListener("click", async () => {
+      const c = b.dataset.c;
+      const next = !Boolean(codeLocksMap[c]?.locked);
+      await saveFrameCodeLock(activeDate, activeShift, c, next, username);
+    }));
 
-    wrap.querySelectorAll("[data-lock-code]").forEach((btn) =>
-      btn.addEventListener("click", async () => {
-        const code = btn.dataset.lockCode;
-        if (isGlobalLocked()) return setErr("Global Memo Lock active hai.");
-        const next = !isLockedFlag(findCodeLockEntry(codeLocks, code));
-        try {
-          if (next) await saveMemoCodeState(activeDate, activeShift, code, buildCodePayload(code), username);
-          await saveFrameCodeLock(activeDate, activeShift, code, next, username);
-          setOk(`QPID ${code} ${next ? "locked" : "unlocked"}.`);
-        } catch (e) { setErr(e.message); }
-      })
-    );
+    const alertBox = container.querySelector("#memoAlertBox");
+    if (savedCodesSet.size > 0) {
+      alertBox.classList.remove("hidden");
+      container.querySelector("#memoAlertText").textContent =
+        `Saved Memo loaded (${savedCodesSet.size} QPIDs in memos & answerSheetLog).`;
+      container.querySelector("#memoResetBtn").disabled = globalMemoLocked || Object.values(codeLocksMap).some((x) => x?.locked);
+    } else {
+      alertBox.classList.add("hidden");
+    }
   }
 
   function renderCountsStrip() {
-    const list = filterCode === "ALL"
-      ? dayData.students
-      : dayData.students.filter((s) => normalizeQpid(s.code) === filterCode);
-    let p = 0, a = 0, stray = 0, umc = 0, extra = 0;
-    list.forEach((s) => {
-      const k = mKey(s.roll, s.code);
+    const fCode = filterEl.value || "ALL";
+    const list = fCode === "ALL" ? dayData.students : dayData.students.filter((s) => cleanCode(s.code) === fCode);
+    let pres = 0, abs = 0, stray = 0, umc = 0, extra = 0;
+    list.forEach((st) => {
+      const k = memoPairKey(st.roll, st.code);
       const isP = statusMap[k] !== "A";
-      const isU = umcMap[k] === true;
-      if (isP) p++; else a++;
+      const isU = Boolean(umcMap[k]);
+      if (isP) pres++; else abs++;
       if (strayMap[k]) stray++;
       if (isU) umc++;
-      if (isP && isU && extraMap[k]) extra++;
+      if (isP && isU && extraSheetMap[k]) extra++;
     });
     container.querySelector("#memoCountsStrip").innerHTML = `
-      <span><b>Total:</b> ${list.length}</span>
-      <span><b>Present:</b> ${p}</span>
-      <span><b>Absent:</b> ${a}</span>
-      <span><b>Stray:</b> ${stray}</span>
-      <span><b>UMC:</b> ${umc}</span>
-      <span><b>Extra Sheet:</b> ${extra} (Consumed: ${p + extra})</span>
+      <span>Total: ${list.length}</span>
+      <span>Present: ${pres}</span>
+      <span>Absent: ${abs}</span>
+      <span>Stray: ${stray}</span>
+      <span>UMC: ${umc}</span>
+      <span>Extra Sheets: ${extra} (Consumed: ${pres + extra})</span>
     `;
   }
 
   function renderTable() {
-    const sel = container.querySelector("#memoCodeFilter");
-    const codes = Object.keys(dayData.strength || {});
-    sel.innerHTML = `<option value="ALL">All Paper Codes</option>` +
-      codes.map((c) => `<option value="${esc(normalizeQpid(c))}" ${filterCode === normalizeQpid(c) ? "selected" : ""}>QPID ${esc(normalizeQpid(c))} (${dayData.strength[c]})</option>`).join("");
-
-    const list = filterCode === "ALL"
-      ? dayData.students
-      : dayData.students.filter((s) => normalizeQpid(s.code) === filterCode);
-
+    const fCode = filterEl.value || "ALL";
+    const list = fCode === "ALL" ? dayData.students : dayData.students.filter((s) => cleanCode(s.code) === fCode);
     const tbody = container.querySelector("#memoTableBody");
+
     if (!list.length) {
-      tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:#64748b;">No scheduled students for ${esc(fmtDate(activeDate))} (${esc(activeShift)}).</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:#64748b;">No students loaded for this date &amp; shift.</td></tr>`;
       renderCountsStrip();
-      renderPreview();
       return;
     }
 
-    tbody.innerHTML = list.map((s) => {
-      const code = normalizeQpid(s.code);
-      const k = mKey(s.roll, code);
-      const locked = isCodeLocked(code);
+    tbody.innerHTML = list.map((st) => {
+      const c = cleanCode(st.code);
+      const k = memoPairKey(st.roll, c);
+      const locked = isCodeLocked(c);
       const isP = statusMap[k] !== "A";
-      const isStray = strayMap[k] === true;
-      const isUmc = umcMap[k] === true;
-      const isExtra = isP && isUmc && extraMap[k] === true;
+      const isS = Boolean(strayMap[k]);
+      const isU = Boolean(umcMap[k]);
+      const isE = isP && isU && Boolean(extraSheetMap[k]);
       return `
         <tr>
-          <td><b style="${isP ? "color:#15803d;" : "color:#b91c1c;text-decoration:line-through;"}">${esc(s.roll)}</b></td>
-          <td><b>${esc(code)}</b></td>
-          <td>${esc(s.name)}</td>
-          <td class="chk-col"><input type="checkbox" data-act="p" data-k="${esc(k)}" data-c="${esc(code)}" ${isP ? "checked" : ""} ${locked ? "disabled" : ""} /></td>
-          <td class="chk-col"><input type="checkbox" data-act="s" data-k="${esc(k)}" data-c="${esc(code)}" ${isStray ? "checked" : ""} ${locked ? "disabled" : ""} /></td>
-          <td class="chk-col"><input type="checkbox" data-act="u" data-k="${esc(k)}" data-c="${esc(code)}" ${isUmc ? "checked" : ""} ${locked ? "disabled" : ""} /></td>
-          <td class="chk-col"><input type="checkbox" data-act="e" data-k="${esc(k)}" data-c="${esc(code)}" ${isExtra ? "checked" : ""} ${(locked || !isP || !isUmc) ? "disabled" : ""} /></td>
+          <td><span class="${isP ? "roll-p" : "roll-a"}">${esc(st.roll)}</span></td>
+          <td><b>${esc(c)}</b></td>
+          <td>${esc(st.name)}</td>
+          <td><input type="checkbox" class="m-p" data-k="${esc(k)}" data-c="${esc(c)}" ${isP ? "checked" : ""} ${locked ? "disabled" : ""} /> ${isP ? "Present" : "Absent"}</td>
+          <td><input type="checkbox" class="m-s" data-k="${esc(k)}" data-c="${esc(c)}" ${isS ? "checked" : ""} ${locked ? "disabled" : ""} /></td>
+          <td><input type="checkbox" class="m-u" data-k="${esc(k)}" data-c="${esc(c)}" ${isU ? "checked" : ""} ${locked ? "disabled" : ""} /></td>
+          <td><input type="checkbox" class="m-e" data-k="${esc(k)}" data-c="${esc(c)}" ${isE ? "checked" : ""} ${(locked || !isU || !isP) ? "disabled" : ""} /></td>
         </tr>
       `;
     }).join("");
 
-    tbody.querySelectorAll("input[type='checkbox']").forEach((chk) =>
-      chk.addEventListener("change", () => {
-        const k = chk.dataset.k;
-        const code = chk.dataset.c;
-        if (isCodeLocked(code)) return;
-        const act = chk.dataset.act;
-        if (act === "p") { statusMap[k] = chk.checked ? "P" : "A"; if (!chk.checked) extraMap[k] = false; }
-        if (act === "s") strayMap[k] = chk.checked;
-        if (act === "u") { umcMap[k] = chk.checked; if (!chk.checked) extraMap[k] = false; }
-        if (act === "e") extraMap[k] = chk.checked;
-        renderCodeCards();
-        renderCountsStrip();
-        renderTable();
-      })
-    );
+    tbody.querySelectorAll(".m-p").forEach((el) => el.addEventListener("change", async () => {
+      statusMap[el.dataset.k] = el.checked ? "P" : "A";
+      if (!el.checked) extraSheetMap[el.dataset.k] = false;
+      renderCards(); renderTable(); renderPreview();
+      await saveCodeToRTDB(el.dataset.c, true);
+    }));
+    tbody.querySelectorAll(".m-s").forEach((el) => el.addEventListener("change", async () => {
+      strayMap[el.dataset.k] = el.checked;
+      renderCountsStrip(); renderPreview();
+      await saveCodeToRTDB(el.dataset.c, true);
+    }));
+    tbody.querySelectorAll(".m-u").forEach((el) => el.addEventListener("change", async () => {
+      umcMap[el.dataset.k] = el.checked;
+      if (!el.checked) extraSheetMap[el.dataset.k] = false;
+      renderCountsStrip(); renderTable(); renderPreview();
+      await saveCodeToRTDB(el.dataset.c, true);
+    }));
+    tbody.querySelectorAll(".m-e").forEach((el) => el.addEventListener("change", async () => {
+      extraSheetMap[el.dataset.k] = el.checked;
+      renderCountsStrip();
+      await saveCodeToRTDB(el.dataset.c, true);
+    }));
 
     renderCountsStrip();
-    renderPreview();
   }
 
-  function collectProformaEntries() {
-    const codes = [...new Set(dayData.students.map((s) => normalizeQpid(s.code)))];
-    return codes.map((code) => {
-      const list = dayData.students.filter((s) => normalizeQpid(s.code) === code);
-      const cls = `${list[0]?.course || "BACHELOR OF ARTS"} ${list[0]?.sem || ""} Sem`.trim();
-      const normal = list.filter((s) => statusMap[mKey(s.roll, code)] !== "A" && !umcMap[mKey(s.roll, code)] && !strayMap[mKey(s.roll, code)]).length;
-      const stray = list.filter((s) => strayMap[mKey(s.roll, code)] === true).length;
-      const total = normal + stray;
+  function buildProformaEntries() {
+    const codes = [...new Set(dayData.students.map((s) => cleanCode(s.code)))];
+    return codes.map((c) => {
+      const list = dayData.students.filter((s) => cleanCode(s.code) === c);
+      const first = list[0] || {};
+      const className = `${first.course || "B.A."} ${first.sem ? `Sem-${first.sem}` : ""}`.trim();
+      const normal = list.filter((s) => {
+        const k = memoPairKey(s.roll, c);
+        return statusMap[k] !== "A" && !umcMap[k] && !strayMap[k];
+      }).length;
+      const stray = list.filter((s) => strayMap[memoPairKey(s.roll, c)]).length;
+      const totalDisp = normal + stray;
       return {
-        className: cls,
-        qpid: code,
-        answerBooksDisplay: stray > 0 ? `${total} (${normal}+${stray} Stray)` : String(total)
+        className,
+        qpid: c,
+        answerBooksDisplay: stray > 0 ? `${totalDisp} (${normal}+${stray} Stray)` : `${totalDisp}`
       };
     });
   }
 
   function buildProformaHtml(entries) {
-    const prof = window.mduPortal?.getProfile() || {};
+    const prof = window.mduPortal?.getProfile?.() || {};
     const college = prof.collegeName || "GOVT. COLLEGE SAMPLA";
     const centre = prof.centreCode || "819";
-    const dispDate = fmtDate(activeDate);
     const officer = offNameEl.value.trim();
     const mob = offMobEl.value.trim();
-    const totalRows = Math.max(10, entries.length);
-
-    const rowsHtml = Array.from({ length: totalRows }, (_, i) => {
+    const dispDate = fmtDate(activeDate);
+    const rows = Array.from({ length: Math.max(10, entries.length) }, (_, i) => {
       const it = entries[i];
-      return `<tr style="height:36px;">
-        <td style="border:1.5px solid #000;font-weight:bold;">${i + 1}.</td>
-        <td style="border:1.5px solid #000;font-weight:bold;">${it ? esc(dispDate) : ""}</td>
-        <td colspan="2" style="border:1.5px solid #000;font-weight:bold;padding:3px 6px;">${it ? esc(it.className) : ""}</td>
-        <td style="border:1.5px solid #000;font-weight:bold;">${it ? esc(centre) : ""}</td>
-        <td style="border:1.5px solid #000;font-weight:bold;">${it ? esc(activeShift) : ""}</td>
-        <td style="border:1.5px solid #000;font-weight:bold;">${it ? esc(it.qpid) : ""}</td>
-        <td style="border:1.5px solid #000;font-weight:bold;">${it ? esc(it.answerBooksDisplay) : ""}</td>
+      return `<tr>
+        <td>${i + 1}.</td><td>${it ? esc(dispDate) : ""}</td><td colspan="2">${it ? esc(it.className) : ""}</td>
+        <td>${it ? esc(centre) : ""}</td><td>${it ? esc(activeShift) : ""}</td>
+        <td>${it ? esc(it.qpid) : ""}</td><td>${it ? esc(it.answerBooksDisplay) : ""}</td>
       </tr>`;
     }).join("");
 
     return `
-      <div class="memo-sheet" style="font-family:'Times New Roman',Times,serif;color:#000;padding:20px 25px;background:#fff;page-break-after:always;">
-        <table style="width:100%;border-collapse:collapse;font-size:13.5px;text-align:center;">
-          <thead>
-            <tr><th colspan="8" style="border:1.5px solid #000;padding:8px;font-size:18px;letter-spacing:1px;">PROFORMA</th></tr>
-            <tr>
-              <th colspan="3" style="border:1.5px solid #000;padding:8px 10px;text-align:left;vertical-align:top;width:38%;">
-                Name of Examination Centre :-<br><span style="font-size:14px;">${esc(college)} (Centre ${esc(centre)})</span>
-              </th>
-              <th colspan="5" style="border:1.5px solid #000;padding:8px 10px;text-align:left;vertical-align:top;width:62%;">
-                Name/Mobile No. of Centre Supdt. / Clerk: ${esc(officer)}<br>
-                <span style="display:inline-block;margin-left:110px;">Mob. No:- ${esc(mob)}</span>
-              </th>
-            </tr>
-            <tr style="background:#f5f5f5;">
-              <th style="border:1.5px solid #000;padding:6px 4px;width:7%;">Sr. No.</th>
-              <th style="border:1.5px solid #000;padding:6px 4px;width:15%;">Date of Examination</th>
-              <th colspan="2" style="border:1.5px solid #000;padding:6px 4px;width:28%;">Class Name</th>
-              <th style="border:1.5px solid #000;padding:6px 4px;width:10%;">Centre No.</th>
-              <th style="border:1.5px solid #000;padding:6px 4px;width:14%;">Morning/Evening</th>
-              <th style="border:1.5px solid #000;padding:6px 4px;width:12%;">QPID</th>
-              <th style="border:1.5px solid #000;padding:6px 4px;width:14%;">No. of Answer Books</th>
-            </tr>
-          </thead>
-          <tbody>${rowsHtml}</tbody>
+      <div class="memo-sheet">
+        <h4 style="text-align:center;margin:0 0 8px;">PROFORMA</h4>
+        <div class="row" style="justify-content:space-between;font-size:12.5px;margin-bottom:8px;">
+          <div><b>Centre:</b> ${esc(college)} (${esc(centre)})</div>
+          <div><b>Officer:</b> ${esc(officer)} | <b>Mob:</b> ${esc(mob)}</div>
+        </div>
+        <table>
+          <thead><tr><th>Sr.</th><th>Date</th><th colspan="2">Class Name</th><th>Centre</th><th>Shift</th><th>QPID</th><th>Answer Books</th></tr></thead>
+          <tbody>${rows}</tbody>
         </table>
-        <div style="text-align:right;margin-top:65px;padding-right:15px;font-size:15px;font-weight:bold;">Centre Superintendent</div>
+        <div style="text-align:right;margin-top:24px;font-weight:700;">Centre Superintendent</div>
       </div>
     `;
   }
 
   function buildMemosHtml() {
-    if (!dayData.students.length) return "";
-    const prof = window.mduPortal?.getProfile() || {};
+    const prof = window.mduPortal?.getProfile?.() || {};
     const college = prof.collegeName || "GOVT. COLLEGE SAMPLA";
     const centre = prof.centreCode || "819";
+    const place = (placeEl.value || "Sampla").trim();
     const dispDate = fmtDate(activeDate);
-    const place = placeEl.value.trim() || "Sampla";
-    const codes = filterCode === "ALL" ? [...new Set(dayData.students.map((s) => normalizeQpid(s.code)))] : [filterCode];
+    const fCode = filterEl.value || "ALL";
+    const codes = fCode === "ALL" ? [...new Set(dayData.students.map((s) => cleanCode(s.code)))] : [fCode];
 
-    let html = "";
-    codes.forEach((code) => {
-      const list = dayData.students.filter((s) => normalizeQpid(s.code) === code);
-      if (!list.length) return;
-      const cls = `${list[0].course || "BACHELOR OF ARTS"} ${list[0].sem || ""} Sem`.trim();
-      const subj = list[0].subject || "";
-      const normal = list.filter((s) => statusMap[mKey(s.roll, code)] !== "A" && !umcMap[mKey(s.roll, code)] && !strayMap[mKey(s.roll, code)]);
-      const absent = list.filter((s) => statusMap[mKey(s.roll, code)] === "A" && !strayMap[mKey(s.roll, code)]);
-      const stray = list.filter((s) => strayMap[mKey(s.roll, code)] === true);
-      const umc = list.filter((s) => umcMap[mKey(s.roll, code)] === true);
+    const pageHtml = (c, list, isUmc) => {
+      const first = list[0] || {};
+      const cls = `${first.course || "B.A."} ${first.sem || ""} Sem`.trim();
+      const normal = list.filter((s) => {
+        const k = memoPairKey(s.roll, c);
+        return statusMap[k] !== "A" && !umcMap[k] && !strayMap[k];
+      });
+      const abs = list.filter((s) => statusMap[memoPairKey(s.roll, c)] === "A" && !strayMap[memoPairKey(s.roll, c)]);
+      const stray = list.filter((s) => strayMap[memoPairKey(s.roll, c)]);
+      const umcList = list.filter((s) => umcMap[memoPairKey(s.roll, c)]);
+      const dispList = isUmc ? umcList : normal;
+      const absList = isUmc ? [] : abs;
+      const strayList = isUmc ? [] : stray;
 
-      const page = (desp, abs, str, isUmcPage) => `
-        <div class="memo-sheet" style="font-family:'Times New Roman',Times,serif;color:#000;page-break-after:always;font-size:14px;padding:15px 25px;position:relative;overflow:hidden;background:#fff;margin-bottom:14px;border:1px solid #cbd5e1;">
-          ${isUmcPage ? `<div style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%) rotate(-32deg);font-size:140px;font-weight:900;color:rgba(0,0,0,0.12);letter-spacing:18px;pointer-events:none;">UMC</div>` : ""}
-          <h3 style="text-align:center;font-weight:bold;margin:0;font-size:20px;">MAHARSHI DAYANAND UNIVERSITY ROHTAK</h3>
-          <p style="text-align:center;font-weight:bold;margin:0;font-size:11px;">(A State University established under Haryana Act No. 25 of 1975)<br>NAAC Accredited 'A+' Grade</p>
-          <h5 style="text-align:center;font-weight:bold;margin:6px 0;font-size:15px;text-decoration:underline;">MEMO FOR SECRECY OFFICE</h5>
-          <p style="text-align:center;margin:0;font-size:10px;">(To be used for the examinations mentioned against Rule No. 27 of the Book of Instructions for Superintendents)</p>
-          <div style="font-size:11px;margin-top:4px;line-height:1.25;">
-            <b>Note: 1.</b> Superintendents are requested to send this memo slip to the Dy./Asstt. Registrar (Secrecy) packed inside THE PACKET ALONG WITH THE ANSWER-BOOKS.<br>
-            <b>2.</b> Please see that the Memo should not be sent separately.
+      return `
+        <div class="memo-sheet">
+          ${isUmc ? `<div class="memo-watermark">UMC</div>` : ""}
+          <h4 style="text-align:center;margin:0;">MAHARSHI DAYANAND UNIVERSITY ROHTAK</h4>
+          <div style="text-align:center;font-weight:700;text-decoration:underline;margin:4px 0 8px;">MEMO FOR SECRECY OFFICE</div>
+          <div class="row" style="justify-content:space-between;font-size:12.5px;margin-bottom:8px;">
+            <span><b>Class:</b> ${esc(cls)}</span>
+            <span><b>Subject:</b> ${esc(first.subject || "-")}</span>
+            <span><b>Paper:</b> ${esc(c)}</span>
           </div>
-          <table style="width:100%;margin-top:8px;font-size:13px;border-collapse:collapse;line-height:2.1;">
-            <tr>
-              <td colspan="4"><span style="border-bottom:1px solid #000;display:inline-block;width:100%;font-weight:bold;text-align:center;">${esc(cls)}</span></td>
-              <td style="text-align:center;width:18%;">Examination/Subject</td>
-              <td colspan="3"><span style="border-bottom:1px solid #000;display:inline-block;width:100%;font-weight:bold;text-align:center;">${esc(subj)}</span></td>
-              <td style="text-align:right;width:6%;">Paper</td>
-              <td style="width:12%;"><span style="border-bottom:1px solid #000;display:inline-block;width:100%;font-weight:bold;text-align:center;">${esc(code)}</span></td>
-            </tr>
-            <tr>
-              <td style="width:8%;">Station</td>
-              <td colspan="3"><span style="border-bottom:1px solid #000;display:inline-block;width:100%;font-weight:bold;text-align:center;">${esc(place)}</span></td>
-              <td style="text-align:center;">Name of the Building</td>
-              <td colspan="5"><span style="border-bottom:1px solid #000;display:inline-block;width:100%;font-weight:bold;text-align:center;font-size:12px;">${esc(college)}</span></td>
-            </tr>
-            <tr>
-              <td>Centre No.</td>
-              <td colspan="2"><span style="border-bottom:1px solid #000;display:inline-block;width:100%;font-weight:bold;text-align:center;">${esc(centre)}</span></td>
-              <td style="text-align:right;width:8%;">Dated</td>
-              <td colspan="6"><span style="border-bottom:1px solid #000;display:inline-block;width:100%;font-weight:bold;text-align:center;">${esc(dispDate)} (${esc(activeShift)})</span></td>
-            </tr>
-          </table>
-          <div style="margin-top:12px;font-size:13px;">
-            <div style="font-weight:bold;">Roll Nos. of the candidates whose Answer-books have been despatched :-</div>
-            <div style="line-height:1.7;text-decoration:underline;text-decoration-style:dashed;min-height:85px;font-weight:bold;font-size:11pt;">${desp.map((x) => esc(x.roll)).join(", ") || "None"}</div>
+          <div class="row" style="justify-content:space-between;font-size:12.5px;margin-bottom:8px;">
+            <span><b>Station:</b> ${esc(place)}</span>
+            <span><b>Building:</b> ${esc(college)} (${esc(centre)})</span>
+            <span><b>Dated:</b> ${esc(dispDate)} (${esc(activeShift)})</span>
           </div>
-          <div style="margin-top:8px;font-size:13px;line-height:1.8;">
-            <div><span>Total No. of Answer-books despatched</span> <span style="display:inline-block;font-weight:bold;text-align:center;width:35%;border-bottom:1px solid #000;">${desp.length} (${numberToWords(desp.length)} Only)</span></div>
-            <div style="font-weight:bold;margin-top:4px;">Roll Nos. of Absentee:</div>
-            <div style="line-height:1.6;font-weight:bold;min-height:24px;text-decoration:underline;text-decoration-style:dashed;font-size:11pt;">${abs.map((x) => esc(x.roll)).join(", ") || "None"}</div>
-            <div><span>Total No. of absentees:</span> <span style="display:inline-block;font-weight:bold;text-align:center;width:40%;border-bottom:1px solid #000;">${abs.length} (${numberToWords(abs.length)} Only)</span></div>
-            <div><span>Roll Nos. of candidates whose Answer-books have been sent as stray</span> <span style="display:inline-block;font-weight:bold;text-align:center;width:32%;border-bottom:1px solid #000;">${str.map((x) => esc(x.roll)).join(", ") || "None"}</span></div>
-            <div><span>Total of Stray Answer-Books:</span> <span style="display:inline-block;font-weight:bold;text-align:center;width:40%;border-bottom:1px solid #000;">${str.length} (${numberToWords(str.length)} Only)</span></div>
-          </div>
-          <div style="text-align:right;margin-top:26px;font-weight:bold;font-size:13px;">(Signature of the Superintendent)</div>
-          <div style="margin-top:14px;font-size:10px;line-height:1.25;border-top:1px solid #000;padding-top:3px;">
-            <b>Note:</b> In case any mistake is found by the Secrecy Section for wrong entry, Rs.1/- per error will be deducted from the remuneration of the Superintendent.<br>
-            Superintendents should satisfy themselves that the Roll Nos. mentioned here tally with those given on Answer-Books.
-          </div>
+          <div style="font-size:12.5px;margin-bottom:6px;"><b>Despatched (${dispList.length} - ${numToWords(dispList.length)} Only):</b> ${esc(dispList.map((x) => x.roll).join(", ") || "None")}</div>
+          <div style="font-size:12.5px;margin-bottom:6px;"><b>Absentees (${absList.length} - ${numToWords(absList.length)} Only):</b> ${esc(absList.map((x) => x.roll).join(", ") || "None")}</div>
+          <div style="font-size:12.5px;"><b>Stray (${strayList.length} - ${numToWords(strayList.length)} Only):</b> ${esc(strayList.map((x) => x.roll).join(", ") || "None")}</div>
         </div>
       `;
+    };
 
-      html += page(normal, absent, stray, false);
-      if (umc.length) html += page(umc, [], [], true);
+    let out = "";
+    const profEntries = buildProformaEntries();
+    codes.forEach((c) => {
+      const list = dayData.students.filter((s) => cleanCode(s.code) === c);
+      if (!list.length) return;
+      out += pageHtml(c, list, false);
+      if (list.some((s) => umcMap[memoPairKey(s.roll, c)])) out += pageHtml(c, list, true);
     });
-
-    const entries = collectProformaEntries();
-    if (entries.length > 1) html += buildProformaHtml(entries);
-    return html;
+    if (profEntries.length > 1) out += buildProformaHtml(profEntries);
+    return out;
   }
 
   function renderPreview() {
-    container.querySelector("#memoPreviewArea").innerHTML = buildMemosHtml();
+    const html = buildMemosHtml();
+    container.querySelector("#memoPreviewArea").innerHTML = html || `<p style="color:#64748b;">Load Data ke baad memo preview yahan dikhega.</p>`;
+    container.querySelector("#memoPreviewMeta").textContent = `${Object.keys(dayData.strength || {}).length} paper codes`;
   }
 
-  function openPrintWindow(html) {
-    if (!html) return setErr("Load data first.");
-    const w = window.open("", "_blank");
-    w.document.write(`<!DOCTYPE html><html><head><title>MDU Memo</title><style>@page{size:A4 portrait;margin:6mm;}body{margin:0;}</style></head><body>${html}<script>setTimeout(()=>window.print(),250)<\/script></body></html>`);
-    w.document.close();
-  }
+  async function bindFrame() {
+    const seq = ++loadSeq;
+    dateEl.value = activeDate;
+    shiftEl.value = activeShift;
+    container.querySelector("#memoFrameBadge").textContent = `${fmtDate(activeDate)} (${activeShift})`;
+    loadBtn.disabled = true;
+    loadBtn.textContent = "Loading...";
 
-  container.querySelector("#memoCodeFilter").addEventListener("change", (e) => { filterCode = e.target.value; renderTable(); });
+    try {
+      const code = await getMyCentreCode();
+      const fk = makeFrameKey(activeDate, activeShift);
+      const [locksSnap, codeLocksSnap, memoSnap] = await Promise.all([
+        get(ref(rtdb, `centers/${code}/locks/${fk}`)).catch(() => null),
+        get(ref(rtdb, `centers/${code}/codeLocks/${fk}`)).catch(() => null),
+        get(ref(rtdb, `centers/${code}/memos/${fk}`)).catch(() => null)
+      ]);
+      if (destroyed || seq !== loadSeq) return;
 
-  container.querySelector("#memoSaveAllBtn").addEventListener("click", async () => {
-    if (isGlobalLocked()) return setErr("Global Memo Lock active hai.");
-    const map = {};
-    [...new Set(dayData.students.map((s) => normalizeQpid(s.code)))].forEach((c) => {
-      if (!isCodeLocked(c)) map[c] = buildCodePayload(c);
-    });
-    const r = await saveAllMemoCodesForShift(activeDate, activeShift, map, username);
-    Object.keys(map).forEach((c) => savedCodes.add(c));
-    container.querySelector("#memoBadge").textContent = `Saved (P:${r.presentCount} A:${r.absentCount} E:${r.extraCount})`;
-    setOk("All memos saved to Firebase RTDB.");
-    renderCodeCards();
-  });
+      globalMemoLocked = isTruthy(locksSnap?.val()?.memo ?? locksSnap?.val()?.locked);
+      codeLocksMap = codeLocksSnap?.exists() ? codeLocksSnap.val() || {} : {};
+      container.querySelector("#memoLockBtn").textContent = globalMemoLocked ? "Global Memo Locked" : "Global Memo Lock";
 
-  container.querySelector("#memoGlobalLockBtn").addEventListener("click", async () => {
-    const next = !isGlobalLocked();
-    if (next) {
-      const map = {};
-      [...new Set(dayData.students.map((s) => normalizeQpid(s.code)))].forEach((c) => { map[c] = buildCodePayload(c); });
-      await saveAllMemoCodesForShift(activeDate, activeShift, map, username);
-    }
-    await saveFrameModuleLock(activeDate, activeShift, "memo", next, username);
-    setOk(`Global Memo ${next ? "locked" : "unlocked"}.`);
-  });
+      dayData = await loadExamDayStudents(activeDate, activeShift, username);
+      if (destroyed || seq !== loadSeq) return;
 
-  container.querySelector("#memoResetBtn").addEventListener("click", async () => {
-    if (!confirm("Saved memo clear karke sabhi students ko Present karein?")) return;
-    await clearMemoShift(activeDate, activeShift);
-    statusMap = {}; strayMap = {}; umcMap = {}; extraMap = {}; savedCodes.clear();
-    container.querySelector("#memoSavedBanner").classList.add("hidden");
-    container.querySelector("#memoBadge").textContent = "Cleared";
-    renderCodeCards(); renderTable();
-  });
+      statusMap = {}; strayMap = {}; umcMap = {}; extraSheetMap = {};
+      dayData.students.forEach((st) => {
+        const k = memoPairKey(st.roll, st.code);
+        statusMap[k] = "P"; strayMap[k] = false; umcMap[k] = false; extraSheetMap[k] = false;
+      });
 
-  container.querySelector("#memoPrintBtn").addEventListener("click", () => openPrintWindow(buildMemosHtml()));
-  container.querySelector("#memoProformaPrintBtn").addEventListener("click", () => openPrintWindow(buildProformaHtml(collectProformaEntries())));
-  container.querySelector("#memoProformaExcelBtn").addEventListener("click", () => {
-    if (typeof XLSX === "undefined") return setErr("SheetJS not loaded.");
-    const entries = collectProformaEntries();
-    if (!entries.length) return setErr("Load data first.");
-    const aoa = [
-      ["PROFORMA"],
-      ["Sr. No.", "Date", "Class Name", "Centre No.", "Shift", "QPID", "Answer Books"],
-      ...entries.map((e, i) => [i + 1, fmtDate(activeDate), e.className, window.mduPortal?.getProfile()?.centreCode || "819", activeShift, e.qpid, e.answerBooksDisplay])
-    ];
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), "PROFORMA");
-    XLSX.writeFile(wb, `University_Proforma_${activeDate}_${activeShift}.xlsx`);
-  });
-
-  async function loadFrame() {
-    filterCode = "ALL";
-    statusMap = {}; strayMap = {}; umcMap = {}; extraMap = {}; savedCodes.clear();
-    container.querySelector("#memoFrameChip").textContent = `${fmtDate(activeDate)} (${activeShift})`;
-    container.querySelector("#memoSavedBanner").classList.add("hidden");
-
-    dayData = await loadExamDayStudents(activeDate, activeShift);
-    if (destroyed) return;
-    onCounts?.({ students: dayData.students.length });
-
-    unsubMemo?.();
-    unsubLocks?.();
-    unsubCodeLocks?.();
-
-    unsubMemo = subscribeMemoShift(activeDate, activeShift, ({ statesByCode, savedCodes: codes }) => {
-      if (destroyed) return;
-      savedCodes = new Set((codes || []).map((c) => normalizeQpid(c)));
-
-      const normStatesByCode = {};
-      Object.entries(statesByCode || {}).forEach(([c, rollMap]) => {
-        const cleanCode = normalizeQpid(c);
-        normStatesByCode[cleanCode] = {};
-        Object.entries(rollMap || {}).forEach(([r, st]) => {
-          normStatesByCode[cleanCode][String(r).trim()] = st;
-          normStatesByCode[cleanCode][normRoll(r)] = st;
+      savedCodesSet.clear();
+      const memoRaw = memoSnap?.exists() ? memoSnap.val() || {} : {};
+      Object.entries(memoRaw).forEach(([cKey, node]) => {
+        const c = cleanCode(cKey);
+        savedCodesSet.add(c);
+        const stMap = node?.students || {};
+        Object.entries(stMap).forEach(([roll, st]) => {
+          const k = memoPairKey(roll, c);
+          if (statusMap[k] === undefined) return;
+          statusMap[k] = st.status === "A" ? "A" : "P";
+          strayMap[k] = Boolean(st.isStray);
+          umcMap[k] = Boolean(st.isUmc);
+          extraSheetMap[k] = statusMap[k] !== "A" && Boolean(st.isUmc) && Boolean(st.hasExtraSheet);
         });
       });
 
-      dayData.students.forEach((s) => {
-        const code = normalizeQpid(s.code);
-        const rm = normStatesByCode[code] || {};
-        const st = rm[String(s.roll).trim()] || rm[normRoll(s.roll)];
-        const k = mKey(s.roll, code);
-        statusMap[k] = st?.status === "A" ? "A" : "P";
-        strayMap[k] = Boolean(st?.isStray);
-        umcMap[k] = Boolean(st?.isUmc);
-        extraMap[k] = Boolean(st?.hasExtraSheet);
-      });
+      filterEl.innerHTML = `<option value="ALL">All Paper Codes (Batch)</option>` +
+        Object.keys(dayData.strength || {}).map((c) => `<option value="${esc(c)}">Paper Code: ${esc(c)} (${dayData.strength[c]})</option>`).join("");
 
-      if (savedCodes.size > 0) {
-        container.querySelector("#memoSavedBanner").classList.remove("hidden");
-        container.querySelector("#memoSavedText").textContent = `Saved Memo loaded (${savedCodes.size} QPID).`;
-        container.querySelector("#memoBadge").textContent = "Saved in RTDB";
-      } else {
-        container.querySelector("#memoBadge").textContent = "Ready";
-      }
-      renderCodeCards();
+      onCounts?.({ students: dayData.students.length });
+      setStatusBadge(savedCodesSet.size ? "Saved in Database" : "Loaded (Ready)");
+      renderCards();
       renderTable();
-    });
-
-    unsubLocks = subscribeFrameLocks(activeDate, activeShift, (l) => {
-      if (destroyed) return;
-      frameLocks = l || {};
-      renderLockButtons();
-      renderCodeCards();
-      renderTable();
-    });
-
-    unsubCodeLocks = subscribeFrameCodeLocks(activeDate, activeShift, (c) => {
-      if (destroyed) return;
-      codeLocks = c || {};
-      renderLockButtons();
-      renderCodeCards();
-      renderTable();
-    });
-
-    renderCodeCards();
-    renderTable();
+      renderPreview();
+    } catch (e) {
+      if (!destroyed && seq === loadSeq) setErr(e.message || "Memo load failed.");
+    } finally {
+      if (!destroyed && seq === loadSeq) { loadBtn.disabled = false; loadBtn.textContent = "Load Data"; }
+    }
   }
+
+  function openPrintWin(html) {
+    if (!html) return setErr("Print karne ke liye koi data nahi hai.");
+    const w = window.open("", "_blank");
+    w.document.write(`<!DOCTYPE html><html><head><title>MDU Memo</title><style>@page{size:A4 portrait;margin:6mm;}body{font-family:"Times New Roman",serif;color:#000;}.memo-sheet{border:1.5px solid #000;padding:14px 20px;margin-bottom:10px;page-break-after:always;position:relative;}.memo-sheet:last-child{page-break-after:auto;}.memo-watermark{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%) rotate(-32deg);font-size:110px;font-weight:900;color:rgba(0,0,0,0.12);}table{width:100%;border-collapse:collapse;font-size:12px;text-align:center;}th,td{border:1.5px solid #000;padding:4px;}.row{display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;}</style></head><body>${html}<script>setTimeout(()=>window.print(),300)<\/script></body></html>`);
+    w.document.close();
+  }
+
+  loadMetaInputs();
+  placeEl.addEventListener("input", saveMetaInputs);
+  offNameEl.addEventListener("change", saveMetaInputs);
+  offMobEl.addEventListener("change", saveMetaInputs);
+  filterEl.addEventListener("change", () => { renderTable(); renderPreview(); });
+
+  loadBtn.addEventListener("click", () => {
+    activeDate = normDateISO(dateEl.value) || activeDate;
+    activeShift = normShift(shiftEl.value || activeShift);
+    bindFrame();
+  });
+  container.querySelector("#memoSaveAllBtn").addEventListener("click", saveAllToRTDB);
+  container.querySelector("#memoResetBtn").addEventListener("click", resetAllToPresent);
+  container.querySelector("#memoLockBtn").addEventListener("click", async () => {
+    await saveFrameModuleLock(activeDate, activeShift, "memo", !globalMemoLocked, username);
+  });
+
+  container.querySelector("#memoPrintAllBtn").addEventListener("click", () => openPrintWin(buildMemosHtml()));
+  container.querySelector("#memoPrintProfBtn").addEventListener("click", () => openPrintWin(buildProformaHtml(buildProformaEntries())));
+  container.querySelector("#memoExcelProfBtn").addEventListener("click", () => {
+    if (typeof window.XLSX === "undefined") return;
+    const entries = buildProformaEntries();
+    const aoa = [["Sr. No.", "Date", "Class Name", "Centre No.", "Shift", "QPID", "No. of Answer Books"],
+      ...entries.map((e, i) => [i + 1, fmtDate(activeDate), e.className, window.mduPortal?.getProfile?.()?.centreCode || "819", activeShift, e.qpid, e.answerBooksDisplay])];
+    const wb = window.XLSX.utils.book_new();
+    window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(aoa), "PROFORMA");
+    window.XLSX.writeFile(wb, `Proforma_${activeDate}_${activeShift}.xlsx`);
+  });
+
+  unsubLocks = subscribeCenterSection("locks", (raw) => {
+    if (destroyed) return;
+    const fk = makeFrameKey(activeDate, activeShift).toLowerCase();
+    const entry = raw && Object.entries(raw).find(([k]) => k.toLowerCase() === fk)?.[1];
+    globalMemoLocked = isTruthy(entry?.memo ?? entry?.locked);
+    container.querySelector("#memoLockBtn").textContent = globalMemoLocked ? "Global Memo Locked" : "Global Memo Lock";
+    renderCards(); renderTable();
+  });
+
+  unsubCodeLocks = subscribeCenterSection("codeLocks", (raw) => {
+    if (destroyed) return;
+    const fk = makeFrameKey(activeDate, activeShift).toLowerCase();
+    const entry = raw && Object.entries(raw).find(([k]) => k.toLowerCase() === fk)?.[1];
+    codeLocksMap = entry || {};
+    renderCards(); renderTable();
+  });
 
   if (window.mduPortal?.onFrameChange) {
     unsubFrame = window.mduPortal.onFrameChange((next) => {
-      activeDate = normalizeDateISO(next.date) || activeDate;
-      activeShift = next.shift || activeShift;
-      loadFrame();
+      if (next.view && next.view !== "memo") return;
+      activeDate = normDateISO(next.date) || activeDate;
+      activeShift = normShift(next.shift || activeShift);
+      bindFrame();
     });
   }
 
-  loadFrame();
+  bindFrame();
 
   return () => {
     destroyed = true;
-    unsubMemo?.();
-    unsubLocks?.();
-    unsubCodeLocks?.();
-    unsubFrame?.();
+    [unsubLocks, unsubCodeLocks, unsubFrame].forEach((fn) => fn?.());
   };
 }
