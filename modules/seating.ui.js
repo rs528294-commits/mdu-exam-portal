@@ -12,7 +12,7 @@ import {
   getMyCentreCode,
   saveCenterRecord
 } from "../services/center-db.service.js";
-import { ref, set, remove } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { ref, set, remove, get } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { rtdb } from "../config/firebase-config.js";
 import {
   normalizeDateISO,
@@ -51,6 +51,10 @@ function normRoomCompare(r) {
 
 function cleanCode(v) {
   return String(v ?? "").replace(/\.0$/, "").trim();
+}
+
+function toBool(v) {
+  return v === true || v === 1 || String(v ?? "").trim().toLowerCase() === "true";
 }
 
 function normalizeRecordsArray(rawRecords) {
@@ -160,80 +164,51 @@ function extractLegacySeatingRows(raw, targetISO, targetShift, currentUser) {
   return matchedUserRows.length ? matchedUserRows : rows;
 }
 
-function extractLockFlag(raw, targetISO, targetShift) {
-  if (!raw || typeof raw !== "object") return false;
-  const checkNode = (node) => {
-    if (!node || typeof node !== "object") return false;
-    const val = node.seating ?? node.locked ?? node.isLocked;
-    return val === true || String(val).toLowerCase() === "true" || val === 1;
-  };
-  for (const [k, v] of Object.entries(raw)) {
-    if (matchesFrameKey(k, targetISO, targetShift) && checkNode(v)) return true;
-    if (parseAnyDateISO(k) === targetISO && v && typeof v === "object") {
-      const shNode = v[targetShift] || v[targetShift.toLowerCase()];
-      if (checkNode(shNode) || checkNode(v)) return true;
-    }
-  }
-  return false;
-}
-
-function parseSeatingWorkbookToRecords(wb, targetISO, targetShift, currentUser) {
+function extractLockFlag(raw, targetISO, targetShift, currentUser, cachedLocks) {
   const uTarget = String(currentUser || "").trim().toLowerCase();
 
-  if (wb.Sheets?.Seating_State_Store) {
-    const rawRows = window.XLSX.utils.sheet_to_json(wb.Sheets.Seating_State_Store, { defval: "" });
-    const filtered = rawRows.filter((r) => {
-      const d = parseAnyDateISO(r.Date ?? r.date ?? "");
-      const s = normShift(r.Shift ?? r.shift ?? "Morning");
-      const u = String(r.Username ?? r.username ?? "").trim().toLowerCase();
-      return d === targetISO && s === targetShift && (!uTarget || !u || u === uTarget);
-    });
-    const norm = normalizeRecordsArray(filtered);
-    if (norm.length) return norm;
+  if (raw && typeof raw === "object") {
+    const checkNode = (node) => {
+      if (!node || typeof node !== "object") return false;
+      const val = node.seating ?? node.locked ?? node.isLocked;
+      return toBool(val);
+    };
+    for (const [k, v] of Object.entries(raw)) {
+      if (matchesFrameKey(k, targetISO, targetShift) && checkNode(v)) return true;
+      if (parseAnyDateISO(k) === targetISO && v && typeof v === "object") {
+        const shNode = v[targetShift] || v[targetShift.toLowerCase()];
+        if (checkNode(shNode) || checkNode(v)) return true;
+      }
+    }
   }
 
-  const out = [];
-  (wb.SheetNames || []).forEach((sheetName) => {
-    if (sheetName === "Seating_State_Store") return;
-    const aoa = window.XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { header: 1, defval: "" });
-    if (!aoa.length) return;
-    const hdr = aoa[0].map((c) => String(c || "").trim().toLowerCase());
-    if (hdr.includes("roll no") && hdr.includes("room")) {
-      const iRoom = hdr.indexOf("room"), iRow = hdr.indexOf("row"), iBench = hdr.indexOf("bench"), iRoll = hdr.indexOf("roll no");
-      const iCode = hdr.findIndex((h) => h.includes("code"));
-      for (let r = 1; r < aoa.length; r++) {
-        const row = aoa[r];
-        const roll = cleanCode(row[iRoll]), room = String(row[iRoom] ?? "").trim();
-        if (!roll || !room) continue;
-        out.push({ roll, code: iCode >= 0 ? cleanCode(row[iCode]) : "", course: "", sem: "", subject: "", room, row: Number(row[iRow]) || 1, bench: Number(row[iBench]) || 1 });
-      }
-      return;
-    }
-    const title = String(aoa[0]?.[0] || sheetName).trim();
-    const roomMatch = title.match(/room\s*(?:no\.?:?)?\s*([a-z0-9-]+)/i);
-    const roomName = (roomMatch?.[1] || sheetName).replace(/\s*\(copy\s*\d+\)$/i, "").trim();
-    const rowHeaderIdx = aoa.findIndex((r) => Array.isArray(r) && r.some((c) => /^row\s*\d+/i.test(String(c || "").trim())));
-    if (rowHeaderIdx < 0) return;
-    const rowCols = aoa[rowHeaderIdx].length;
-    for (let b = rowHeaderIdx + 1; b < aoa.length; b++) {
-      const benchRow = aoa[b];
-      if (!Array.isArray(benchRow)) continue;
-      for (let r = 0; r < rowCols; r++) {
-        const cell = String(benchRow[r] ?? "").trim();
-        if (!cell || cell === "-") continue;
-        const m = cell.match(/^([A-Za-z0-9/-]+)\s*(?:\(([^)]+)\))?$/);
-        if (!m) continue;
-        out.push({ roll: m[1].trim(), code: (m[2] || "").trim(), course: "", sem: "", subject: "", room: roomName, row: r + 1, bench: b - rowHeaderIdx });
-      }
-    }
-  });
-  return out;
+  if (Array.isArray(cachedLocks)) {
+    const match = cachedLocks.find((r) => {
+      const d = parseAnyDateISO(r.Date ?? r.date ?? "");
+      const s = normShift(r.Shift ?? r.shift ?? "Morning");
+      const mKey = String(r.ModuleKey ?? r.moduleKey ?? "").trim().toLowerCase();
+      const u = String(r.Username ?? r.username ?? "").trim().toLowerCase();
+      return d === targetISO && s === targetShift && mKey === "seating" && (!uTarget || !u || u === uTarget);
+    });
+    if (match) return toBool(match.IsLocked ?? match.locked);
+  }
+
+  return false;
 }
 
 export function mountSeatingStudio(container, { username, frame, onCounts }) {
   let activeDate = parseAnyDateISO(frame?.date) || new Date().toISOString().slice(0, 10);
   let activeShift = normShift(frame?.shift || "Morning");
   let isLocked = false;
+
+  const cacheKey = `mdu_seating_cache_${String(username || "default").toLowerCase()}`;
+  let cachedWorkbook = (() => {
+    try {
+      return JSON.parse(localStorage.getItem(cacheKey) || "null") || { seatingRows: [], locks: [] };
+    } catch (_) {
+      return { seatingRows: [], locks: [] };
+    }
+  })();
 
   let masterRooms = [];
   let shiftOverrides = {};
@@ -279,8 +254,14 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
         <span id="seatSavedBadge" class="badge badge-base">No Saved Plan</span>
       </div>
       <div class="row">
-        <label class="small">Restore Excel:
-          <input type="file" id="spRestoreFile" accept=".xlsx,.xls" style="max-width:190px;" />
+        <input id="seatDateInput" type="date" value="${esc(activeDate)}" />
+        <select id="seatShiftInput">
+          <option value="Morning" ${activeShift === "Morning" ? "selected" : ""}>Morning</option>
+          <option value="Evening" ${activeShift === "Evening" ? "selected" : ""}>Evening</option>
+        </select>
+        <button type="button" id="seatLoadBtn" class="secondary">Load Data</button>
+        <label class="small">Backup Excel:
+          <input type="file" id="spRestoreFile" accept=".xlsx,.xls" style="max-width:155px;" />
         </label>
         <button type="button" id="seatSaveBtn">Save Seating Plan</button>
         <button type="button" id="seatLockBtn" class="warn">Lock Module</button>
@@ -362,6 +343,9 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
   const setErr = (m) => { container.querySelector("#seatErr").textContent = m || ""; if (m) container.querySelector("#seatOk").textContent = ""; };
   const setOk = (m) => { container.querySelector("#seatOk").textContent = m || ""; if (m) container.querySelector("#seatErr").textContent = ""; };
 
+  const seatDateInput = container.querySelector("#seatDateInput");
+  const seatShiftInput = container.querySelector("#seatShiftInput");
+  const seatLoadBtn = container.querySelector("#seatLoadBtn");
   const ovRoomEl = container.querySelector("#stOvRoom");
   const rowsCountEl = container.querySelector("#stRowsCount");
   const rowInputsEl = container.querySelector("#stRowInputs");
@@ -565,17 +549,31 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     if (planEntry && Array.isArray(planEntry.records) && planEntry.records.length > 0) {
       seatingRecords = planEntry.records;
       roomCopiesMap = { ...planEntry.roomCopiesMap };
-      planSourceLabel = "seatingPlans";
+      planSourceLabel = "RTDB seatingPlans";
     } else {
       const legacy = extractLegacySeatingRows(latestLegacyRowsRaw, activeDate, activeShift, username);
       if (legacy.length > 0) {
         seatingRecords = legacy;
         roomCopiesMap = {};
-        planSourceLabel = "Seating_State_Store";
+        planSourceLabel = "RTDB Seating_State_Store";
       } else {
-        seatingRecords = [];
-        roomCopiesMap = {};
-        planSourceLabel = "None";
+        const uTarget = String(username || "").trim().toLowerCase();
+        const cachedRows = (cachedWorkbook.seatingRows || []).filter((r) => {
+          const d = parseAnyDateISO(r.Date ?? r.date ?? "");
+          const s = normShift(r.Shift ?? r.shift ?? "Morning");
+          const u = String(r.Username ?? r.username ?? "").trim().toLowerCase();
+          return d === activeDate && s === activeShift && (!uTarget || !u || u === uTarget);
+        });
+        const normCached = normalizeRecordsArray(cachedRows);
+        if (normCached.length > 0) {
+          seatingRecords = normCached;
+          roomCopiesMap = {};
+          planSourceLabel = "Cached Excel";
+        } else {
+          seatingRecords = [];
+          roomCopiesMap = {};
+          planSourceLabel = "None";
+        }
       }
     }
     rebuildPending();
@@ -596,6 +594,64 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     renderPlanPreview();
   }
 
+  async function fetchDirectFromDatabase() {
+    try {
+      const centreCode = await getMyCentreCode();
+      const [plansSnap, legacySnap, locksSnap] = await Promise.all([
+        get(ref(rtdb, `centers/${centreCode}/seatingPlans`)).catch(() => null),
+        get(ref(rtdb, `centers/${centreCode}/Seating_State_Store`)).catch(() => null),
+        get(ref(rtdb, `centers/${centreCode}/locks`)).catch(() => null)
+      ]);
+      if (plansSnap?.exists()) latestPlansRaw = plansSnap.val();
+      if (legacySnap?.exists()) latestLegacyRowsRaw = legacySnap.val();
+      if (locksSnap?.exists()) latestLocksRaw = locksSnap.val();
+    } catch (_) {}
+  }
+
+  async function bindFrame({ forceFetch = false } = {}) {
+    seatDateInput.value = activeDate;
+    seatShiftInput.value = activeShift;
+    container.querySelector("#seatFrameBadge").textContent = `${fmtDate(activeDate)} (${activeShift})`;
+
+    if (forceFetch) {
+      seatLoadBtn.disabled = true;
+      seatLoadBtn.textContent = "Loading...";
+    }
+
+    try {
+      if (forceFetch) await fetchDirectFromDatabase();
+
+      isLocked = extractLockFlag(latestLocksRaw, activeDate, activeShift, username, cachedWorkbook.locks);
+      applyLock();
+      applySavedPlansFromSources();
+
+      const dayRes = await loadExamDayStudents(activeDate, activeShift);
+      if (destroyed) return;
+      dayStudents = Array.isArray(dayRes?.students) ? dayRes.students : [];
+      onCounts?.({ students: dayStudents.length });
+      rebuildPending();
+    } finally {
+      if (forceFetch) {
+        seatLoadBtn.disabled = false;
+        seatLoadBtn.textContent = "Load Data";
+      }
+    }
+
+    unsubOverrides?.();
+    unsubOverrides = subscribeShiftRoomOverrides(activeDate, activeShift, (d) => {
+      if (destroyed) return;
+      shiftOverrides = d || {};
+      renderRooms();
+      renderPlanPreview();
+    });
+  }
+
+  seatLoadBtn.addEventListener("click", () => {
+    activeDate = parseAnyDateISO(seatDateInput.value) || activeDate;
+    activeShift = normShift(seatShiftInput.value || activeShift);
+    bindFrame({ forceFetch: true });
+  });
+
   container.querySelector("#spRestoreFile").addEventListener("change", (ev) => {
     const file = ev.target.files?.[0];
     if (!file || typeof window.XLSX === "undefined") return;
@@ -603,14 +659,17 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     reader.onload = (e) => {
       try {
         const wb = window.XLSX.read(new Uint8Array(e.target.result), { type: "array" });
-        const parsed = parseSeatingWorkbookToRecords(wb, activeDate, activeShift, username);
-        if (!parsed.length) return setErr(`${fmtDate(activeDate)} (${activeShift}) ke liye Excel mein seating rows nahi mile.`);
-        seatingRecords = parsed;
-        planSourceLabel = "Excel Seating_State_Store";
-        rebuildPending();
-        renderPlanPreview();
-        setOk(`Excel se ${parsed.length} seats restore ho gayin. Save Seating Plan dabayein.`);
-      } catch (err) { setErr(err.message || "Excel restore failed."); }
+        const seatingRows = wb.Sheets?.Seating_State_Store
+          ? window.XLSX.utils.sheet_to_json(wb.Sheets.Seating_State_Store, { defval: "" })
+          : [];
+        const locks = wb.Sheets?.Locks_Master
+          ? window.XLSX.utils.sheet_to_json(wb.Sheets.Locks_Master, { defval: "" })
+          : [];
+        cachedWorkbook = { seatingRows, locks };
+        try { localStorage.setItem(cacheKey, JSON.stringify(cachedWorkbook)); } catch (_) {}
+        bindFrame({ forceFetch: false });
+        setOk(`Backup cached (${seatingRows.length} seating rows, ${locks.length} locks).`);
+      } catch (err) { setErr(err.message || "Excel backup failed."); }
     };
     reader.readAsArrayBuffer(file);
   });
@@ -700,7 +759,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       date: activeDate, shift: activeShift, username,
       records: seatingRecords, roomCopiesMap, updatedAt: new Date().toISOString()
     });
-    planSourceLabel = "seatingPlans";
+    planSourceLabel = "RTDB seatingPlans";
     renderPlanPreview();
     setOk(`Seating plan saved (${seatingRecords.length} seats).`);
   });
@@ -730,26 +789,6 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     window.XLSX.writeFile(wb, `Seating_${activeDate}_${activeShift}.xlsx`);
   });
 
-  async function bindFrame() {
-    container.querySelector("#seatFrameBadge").textContent = `${fmtDate(activeDate)} (${activeShift})`;
-    const dayRes = await loadExamDayStudents(activeDate, activeShift);
-    if (destroyed) return;
-    dayStudents = Array.isArray(dayRes?.students) ? dayRes.students : [];
-    onCounts?.({ students: dayStudents.length });
-
-    unsubOverrides?.();
-    unsubOverrides = subscribeShiftRoomOverrides(activeDate, activeShift, (d) => {
-      if (destroyed) return;
-      shiftOverrides = d || {};
-      renderRooms();
-      renderPlanPreview();
-    });
-
-    isLocked = extractLockFlag(latestLocksRaw, activeDate, activeShift);
-    applyLock();
-    applySavedPlansFromSources();
-  }
-
   renderRowInputs([8, 8, 7, 7]);
   unsubRooms = subscribeRoomsMaster((list) => {
     if (destroyed) return;
@@ -773,7 +812,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
   unsubLocks = subscribeCenterSection("locks", (raw) => {
     if (destroyed) return;
     latestLocksRaw = raw || null;
-    isLocked = extractLockFlag(latestLocksRaw, activeDate, activeShift);
+    isLocked = extractLockFlag(latestLocksRaw, activeDate, activeShift, username, cachedWorkbook.locks);
     applyLock();
   });
 
@@ -782,11 +821,11 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       if (next.view && next.view !== "seating") return;
       activeDate = parseAnyDateISO(next.date) || activeDate;
       activeShift = normShift(next.shift || activeShift);
-      bindFrame();
+      bindFrame({ forceFetch: true });
     });
   }
 
-  bindFrame();
+  bindFrame({ forceFetch: true });
 
   return () => {
     destroyed = true;
