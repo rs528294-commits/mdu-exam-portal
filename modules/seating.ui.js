@@ -126,7 +126,11 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       .seat-rows-box { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
       .seat-room-list { max-height: 300px; overflow: auto; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; margin-top: 8px; }
       .seat-preview { width: 100%; margin-top: 14px; border: 1.5px solid #0f172a; border-radius: 10px; padding: 16px; background: #fff; color: #000; }
-      .seating-page-sheet { border: 1.8px solid #000; border-radius: 3px; padding: 8px 10px; margin-bottom: 12px; background: #fff; page-break-inside: avoid; }
+      .seating-page-sheet { border: 1.8px solid #000; border-radius: 3px; padding: 8px 10px; background: #fff; page-break-inside: avoid; }
+      .seating-sheet-hdr { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; border-bottom: 1.5px solid #000; padding-bottom: 4px; margin-bottom: 5px; }
+      .seating-hdr-left { font-size: 15px; font-weight: 700; white-space: nowrap; }
+      .seating-hdr-center { font-size: 13px; font-weight: 700; text-align: center; flex: 1; }
+      .seating-hdr-right { font-size: 12.5px; font-weight: 700; white-space: nowrap; text-align: right; }
       .seating-page-sheet table { width: 100%; border-collapse: collapse; table-layout: fixed; text-align: center; }
       .seating-page-sheet th, .seating-page-sheet td { border: 1px solid #000; padding: 4px 5px; font-size: 13px; }
       .seating-page-sheet td b { font-size: 14px; }
@@ -471,10 +475,10 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
 
     return `
       <div class="seating-page-sheet">
-        <div class="row" style="justify-content:space-between;border-bottom:1.5px solid #000;padding-bottom:4px;margin-bottom:4px;font-size:13px;">
-          <b>${esc(formatRoomTitle(rName))} | Total Strength: ${orderedRecs.length}</b>
-          <b>${esc(college)} (${esc(centre)})</b>
-          <b>Date: ${esc(fmtDate(activeDate))} | ${esc(activeShift)}</b>
+        <div class="seating-sheet-hdr">
+          <div class="seating-hdr-left">${esc(formatRoomTitle(rName))} | Strength: ${orderedRecs.length}</div>
+          <div class="seating-hdr-center">${esc(college)} (${esc(centre)})</div>
+          <div class="seating-hdr-right">${esc(fmtDate(activeDate))} | ${esc(activeShift)}</div>
         </div>
         <div class="seating-code-line">${summaryHtml}</div>
         <table>
@@ -712,8 +716,10 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     for (let i = 0; i < sheets.length; i += chunkSize) {
       const chunk = sheets.slice(i, i + chunkSize).join("");
       const isLast = i + chunkSize >= sheets.length;
+      const countInPage = Math.min(chunkSize, sheets.length - i);
+      const layoutClass = countInPage >= 4 ? "seat-print-page compact" : "seat-print-page";
       pagesHtml.push(
-        `<div class="seat-print-page" style="${isLast ? "" : "page-break-after:always;"}">${chunk}</div>`
+        `<div class="${layoutClass}" style="${isLast ? "" : "page-break-after:always;"}">${chunk}</div>`
       );
     }
 
@@ -721,8 +727,14 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     w.document.write(`<!DOCTYPE html><html><head><title>Seating Plan</title><style>
       @page{size:A4 ${orient};margin:6mm;}
       body{font-family:Arial,sans-serif;color:#000;margin:0;}
+      .seat-print-page{min-height:calc(100vh - 12mm);display:flex;flex-direction:column;justify-content:space-evenly;gap:8px;box-sizing:border-box;}
       .seat-print-page:last-child{page-break-after:auto;}
-      .seating-page-sheet{border:1.8px solid #000;padding:8px 10px;margin-bottom:10px;page-break-inside:avoid;}
+      .seat-print-page.compact{justify-content:flex-start;gap:6px;}
+      .seating-page-sheet{border:1.8px solid #000;padding:8px 10px;page-break-inside:avoid;}
+      .seating-sheet-hdr{display:flex;align-items:baseline;justify-content:space-between;gap:10px;border-bottom:1.5px solid #000;padding-bottom:4px;margin-bottom:5px;}
+      .seating-hdr-left{font-size:15px;font-weight:700;white-space:nowrap;}
+      .seating-hdr-center{font-size:13px;font-weight:700;text-align:center;flex:1;}
+      .seating-hdr-right{font-size:12.5px;font-weight:700;white-space:nowrap;text-align:right;}
       .seating-code-line{font-size:12.5px;line-height:1.35;border-bottom:1px solid #666;padding-bottom:4px;margin-bottom:6px;}
       table{width:100%;border-collapse:collapse;table-layout:fixed;text-align:center;}
       th,td{border:1px solid #000;padding:4px 5px;font-size:13px;}
