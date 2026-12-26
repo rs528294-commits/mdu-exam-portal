@@ -428,15 +428,19 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     if (deputySupdt) {
       const dKey = normNameKey(deputySupdt) || deputySupdt.toLowerCase();
       const dDraft = rowDrafts[dKey] || {};
-      const meta = findSeatingRoomMeta(dDraft.room);
+      const roomVal = String(dDraft.room || "").trim() || "On Duty";
+      const meta = findSeatingRoomMeta(roomVal);
       const desig = deputyAsAssistant ? "Assistant" : "Deputy Superintendent";
+      const seatsVal = deputyAsAssistant
+        ? (meta?.seats ?? (Number(dDraft.seats) || ""))
+        : "";
       entries.push({
         name: deputySupdt,
         designation: desig,
-        room: dDraft.room || "On Duty",
-        isExamRoom: isActualExamRoomName(dDraft.room),
+        room: roomVal,
+        isExamRoom: isActualExamRoomName(roomVal),
         isAssistant: deputyAsAssistant,
-        seats: deputyAsAssistant && isActualExamRoomName(dDraft.room) ? (meta?.seats ?? dDraft.seats ?? "") : "",
+        seats: seatsVal,
         priority: 1
       });
     }
@@ -449,16 +453,21 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       const effRole = getEffectiveRoleForDraft(s.name, d);
       if (isExcludedFromEc23(effRole) || isExcludedFromEc23(s.designation)) return;
 
-      const meta = findSeatingRoomMeta(d.room);
+      const roomVal = String(d.room || "").trim() || "On Duty";
+      const meta = findSeatingRoomMeta(roomVal);
       const asst = isAssistantRole(effRole);
-      const examRoom = isActualExamRoomName(d.room);
+      const examRoom = isActualExamRoomName(roomVal);
+      const seatsVal = asst
+        ? (meta?.seats ?? (Number(d.seats) || ""))
+        : "";
+
       entries.push({
         name: s.name,
         designation: normalizeEc23Designation(effRole),
-        room: d.room || "On Duty",
+        room: roomVal,
         isExamRoom: examRoom,
         isAssistant: asst,
-        seats: asst && examRoom ? (meta?.seats ?? d.seats ?? "") : "",
+        seats: seatsVal,
         priority: getDutyPrintPriority(effRole),
         order: idx
       });
@@ -519,7 +528,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       }
       const merged = rowSkip[i]
         ? ""
-        : `<td ${rowSpan[i] > 1 ? `rowspan="${rowSpan[i]}"` : ""}><b>${esc(r.room)}</b></td>
+        : `<td ${rowSpan[i] > 1 ? `rowspan="${rowSpan[i]}"` : ""}><b>${esc(r.room || "On Duty")}</b></td>
            <td ${rowSpan[i] > 1 ? `rowspan="${rowSpan[i]}"` : ""}>${r.seats !== "" ? `<b>${esc(r.seats)}</b>` : ""}</td>`;
       return `
         <tr style="height:34px;">
@@ -608,9 +617,10 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       if (draft.onShift) onShiftCount++;
 
       const effRole = getEffectiveRoleForDraft(s.name, draft);
-      const roomMeta = findSeatingRoomMeta(draft.room);
-      const allotted = draft.onShift && isAssistantRole(effRole) && isActualExamRoomName(draft.room)
-        ? (roomMeta?.seats ?? draft.seats ?? 0)
+      const roomVal = String(draft.room || "").trim();
+      const roomMeta = findSeatingRoomMeta(roomVal);
+      const allotted = draft.onShift && isAssistantRole(effRole)
+        ? (roomMeta?.seats ?? (Number(draft.seats) || (roomVal ? 0 : "")))
         : "";
 
       return `
@@ -627,7 +637,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
           </td>
           <td>
             <select class="duty-room-sel" data-staff="${esc(s.name)}" ${isLocked ? "disabled" : ""}>
-              ${getRoomOptionsHtml(draft.room)}
+              ${getRoomOptionsHtml(roomVal)}
             </select>
           </td>
           <td style="text-align:center;"><b>${esc(allotted)}</b></td>
