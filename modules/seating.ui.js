@@ -107,48 +107,62 @@ function matchesFrameKey(keyStr, targetISO, targetShift) {
   ]).has(k);
 }
 
-function deepFindPlanInSeatingRoot(raw, targetISO, targetShift, depth = 0) {
-  if (!raw || typeof raw !== "object" || depth > 5) return null;
-  if (Array.isArray(raw)) {
-    const recs = normalizeRecordsArray(raw);
-    return recs.length ? { records: recs, roomCopiesMap: {} } : null;
-  }
-  if (raw.records || raw.seatMatrix) {
-    const recs = normalizeRecordsArray(raw.records);
-    if (recs.length) {
-      return {
-        records: recs,
-        roomCopiesMap: raw.roomCopiesMap && typeof raw.roomCopiesMap === "object" ? raw.roomCopiesMap : {}
-      };
+function findPlanInSeatingPlans(raw, targetISO, targetShift) {
+  if (!raw || typeof raw !== "object") return null;
+
+  // 1. Direct / case-insensitive frameKey match
+  for (const [k, v] of Object.entries(raw)) {
+    if (!v || typeof v !== "object") continue;
+    if (matchesFrameKey(k, targetISO, targetShift)) {
+      const recs = normalizeRecordsArray(v.records ?? v.seatMatrix ?? v);
+      if (recs.length) {
+        return {
+          records: recs,
+          roomCopiesMap: v.roomCopiesMap && typeof v.roomCopiesMap === "object" ? v.roomCopiesMap : {}
+        };
+      }
     }
   }
-  for (const [k, v] of Object.entries(raw)) {
+
+  // 2. Date + Shift field match inside entries
+  for (const [, v] of Object.entries(raw)) {
     if (!v || typeof v !== "object") continue;
     const vDate = parseAnyDateISO(v.date ?? v.Date ?? v.examDate ?? "");
     const vShift = v.shift ?? v.Shift ? normShift(v.shift ?? v.Shift) : "";
-    if (matchesFrameKey(k, targetISO, targetShift) || (vDate === targetISO && (!vShift || vShift === targetShift))) {
-      const found = deepFindPlanInSeatingRoot(v, targetISO, targetShift, depth + 1);
-      if (found) return found;
-    }
-    if (parseAnyDateISO(k) === targetISO) {
-      const child = v[targetShift] || v[targetShift.toLowerCase()] || v;
-      const found = deepFindPlanInSeatingRoot(child, targetISO, targetShift, depth + 1);
-      if (found) return found;
+    if (vDate === targetISO && (!vShift || vShift === targetShift)) {
+      const recs = normalizeRecordsArray(v.records ?? v.seatMatrix ?? v);
+      if (recs.length) {
+        return {
+          records: recs,
+          roomCopiesMap: v.roomCopiesMap && typeof v.roomCopiesMap === "object" ? v.roomCopiesMap : {}
+        };
+      }
     }
   }
-  for (const [, v] of Object.entries(raw)) {
+
+  // 3. Nested date -> shift
+  for (const [k, v] of Object.entries(raw)) {
     if (!v || typeof v !== "object") continue;
-    const found = deepFindPlanInSeatingRoot(v, targetISO, targetShift, depth + 1);
-    if (found) return found;
+    if (parseAnyDateISO(k) === targetISO) {
+      const node = v[targetShift] || v[targetShift.toLowerCase()] || v;
+      const recs = normalizeRecordsArray(node?.records ?? node?.seatMatrix ?? node);
+      if (recs.length) {
+        return {
+          records: recs,
+          roomCopiesMap: node?.roomCopiesMap && typeof node.roomCopiesMap === "object" ? node.roomCopiesMap : {}
+        };
+      }
+    }
   }
+
   return null;
 }
 
 function extractLegacySeatingRows(raw, targetISO, targetShift, currentUser) {
   if (!raw || typeof raw !== "object") return [];
   const uTarget = String(currentUser || "").trim().toLowerCase();
-  const rows = [];
-  const matchedUserRows = [];
+  const allRows = [];
+  const userRows = [];
 
   const walk = (node) => {
     if (!node || typeof node !== "object") return;
@@ -158,17 +172,18 @@ function extractLegacySeatingRows(raw, targetISO, targetShift, currentUser) {
       const rDate = parseAnyDateISO(node.Date ?? node.date ?? "");
       const rShift = normShift(node.Shift ?? node.shift ?? "Morning");
       if (rDate === targetISO && rShift === targetShift) {
-        const rUser = String(node.Username ?? node.username ?? "").trim().toLowerCase();
         const norm = normalizeRecordsArray([node]);
-        rows.push(...norm);
-        if (!uTarget || !rUser || rUser === uTarget) matchedUserRows.push(...norm);
+        allRows.push(...norm);
+        const rUser = String(node.Username ?? node.username ?? "").trim().toLowerCase();
+        if (!uTarget || !rUser || rUser === uTarget) userRows.push(...norm);
       }
       return;
     }
     Object.values(node).forEach(walk);
   };
+
   walk(raw);
-  return matchedUserRows.length ? matchedUserRows : rows;
+  return userRows.length ? userRows : allRows;
 }
 
 function extractLockFlag(raw, targetISO, targetShift, currentUser, cachedLocks) {
@@ -207,6 +222,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
   let activeDate = parseAnyDateISO(frame?.date) || new Date().toISOString().slice(0, 10);
   let activeShift = normShift(frame?.shift || "Morning");
   let isLocked = false;
+  let loadSeq = 0;
 
   const cacheKey = `mdu_seating_cache_${String(username || "default").toLowerCase()}`;
   let cachedWorkbook = (() => {
@@ -500,7 +516,6 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       : Array.from({ length: maxRowFromData }, () => 7);
     const maxBenches = Math.max(...rowCaps, ...enrichedRows.map((x) => Number(x.bench) || 1), 1);
 
-    // Group by QPID / Paper Code: Course, Sem, Subject, Code, Count
     const codeGroups = new Map();
     enrichedRows.forEach((st) => {
       const code = st.code || "N/A";
@@ -600,7 +615,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
   }
 
   function applySavedPlansFromSources() {
-    const planEntry = deepFindPlanInSeatingRoot(latestPlansRaw, activeDate, activeShift);
+    const planEntry = findPlanInSeatingPlans(latestPlansRaw, activeDate, activeShift);
     if (planEntry && Array.isArray(planEntry.records) && planEntry.records.length > 0) {
       seatingRecords = enrichRecordsWithStudentMeta(planEntry.records);
       roomCopiesMap = { ...planEntry.roomCopiesMap };
@@ -683,6 +698,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
   }
 
   async function bindFrame({ forceFetch = false } = {}) {
+    const mySeq = ++loadSeq;
     seatDateInput.value = activeDate;
     seatShiftInput.value = activeShift;
     container.querySelector("#seatFrameBadge").textContent = `${fmtDate(activeDate)} (${activeShift})`;
@@ -694,9 +710,14 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
 
     try {
       if (forceFetch) await fetchDirectFromDatabase();
+      if (destroyed || mySeq !== loadSeq) return;
+
+      isLocked = extractLockFlag(latestLocksRaw, activeDate, activeShift, username, cachedWorkbook.locks);
+      applyLock();
+      applySavedPlansFromSources();
 
       const dayRes = await loadExamDayStudents(activeDate, activeShift);
-      if (destroyed) return;
+      if (destroyed || mySeq !== loadSeq) return;
       dayStudents = Array.isArray(dayRes?.students) ? dayRes.students : [];
       dayStudents.forEach((st) => {
         const roll = cleanCode(st.roll);
@@ -714,13 +735,10 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
         }
       });
       onCounts?.({ students: dayStudents.length });
-
-      isLocked = extractLockFlag(latestLocksRaw, activeDate, activeShift, username, cachedWorkbook.locks);
-      applyLock();
-      applySavedPlansFromSources();
       rebuildPending();
+      renderPlanPreview();
     } finally {
-      if (forceFetch) {
+      if (forceFetch && !destroyed && mySeq === loadSeq) {
         seatLoadBtn.disabled = false;
         seatLoadBtn.textContent = "Load Data";
       }
@@ -728,7 +746,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
 
     unsubOverrides?.();
     unsubOverrides = subscribeShiftRoomOverrides(activeDate, activeShift, (d) => {
-      if (destroyed) return;
+      if (destroyed || mySeq !== loadSeq) return;
       shiftOverrides = d || {};
       renderRooms();
       renderPlanPreview();
