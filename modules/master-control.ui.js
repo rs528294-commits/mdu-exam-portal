@@ -59,6 +59,7 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
   let roomsCount = 0;
   let staffList = [];
   let schList = [];
+  let hasReceivedScheduleSnapshot = false;
   let frameLocks = {};
   let codeLocks = {};
   let qpidMetaMap = {};
@@ -188,7 +189,11 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
   const showErr = (e) => { errEl.textContent = e?.message || String(e); msgEl.textContent = ""; };
 
   function pushCounts() {
-    onCounts?.({ rooms: roomsCount, staff: staffList.length, schedule: schList.length });
+    const payload = {};
+    if (roomsCount > 0) payload.rooms = roomsCount;
+    if (staffList.length > 0) payload.staff = staffList.length;
+    if (schList.length > 0 || hasReceivedScheduleSnapshot) payload.schedule = schList.length;
+    if (Object.keys(payload).length) onCounts?.(payload);
   }
 
   async function loadQpidMetaMap() {
@@ -206,7 +211,7 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
         }
       });
       qpidMetaMap = map;
-      onCounts?.({ students: data.totalAll });
+      if (data.totalAll > 0) onCounts?.({ students: data.totalAll });
       renderSchedule();
     } catch (_) {}
   }
@@ -290,7 +295,7 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
       const data = await getStudentsPage({ page: stPage, pageSize: stPageSize, query: stQuery });
       if (destroyed) return;
       stPage = data.page;
-      onCounts?.({ students: data.totalAll });
+      if (data.totalAll > 0) onCounts?.({ students: data.totalAll });
       container.querySelector("#stPageInfo").textContent =
         `Page ${data.page} / ${data.totalPages} (${data.startIndex}-${data.endIndex} of ${data.totalFiltered})`;
       container.querySelector("#stPrevBtn").disabled = data.page <= 1;
@@ -490,9 +495,30 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     unsubCodeLocks = subscribeFrameCodeLocks(activeDate, activeShift, (d) => { if (!destroyed) { codeLocks = d || {}; renderLocks(); } });
   }
 
-  unsubRooms = subscribeRoomsMaster((list) => { if (!destroyed) { roomsCount = (list || []).length; pushCounts(); } }, username);
-  unsubStaff = subscribeStaff((list) => { if (!destroyed) { staffList = list || []; renderStaff(); } });
-  unsubSch = subscribeSchedule((list) => { if (!destroyed) { schList = list || []; renderSchedule(); } });
+  unsubRooms = subscribeRoomsMaster((list) => {
+    if (destroyed) return;
+    const nextCount = (list || []).length;
+    if (nextCount > 0 || roomsCount === 0) roomsCount = nextCount;
+    pushCounts();
+  }, username);
+
+  unsubStaff = subscribeStaff((list) => {
+    if (destroyed) return;
+    const nextList = list || [];
+    if (nextList.length > 0 || staffList.length === 0) staffList = nextList;
+    renderStaff();
+  });
+
+  unsubSch = subscribeSchedule((list) => {
+    if (destroyed) return;
+    const nextList = list || [];
+    hasReceivedScheduleSnapshot = true;
+    if (nextList.length > 0 || schList.length === 0) {
+      schList = nextList;
+    }
+    renderSchedule();
+  });
+
   bindFrameSubscriptions();
   loadQpidMetaMap();
 
