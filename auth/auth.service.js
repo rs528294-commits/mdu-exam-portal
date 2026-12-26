@@ -17,6 +17,14 @@ function normUser(u) {
   return String(u ?? "").trim().toLowerCase();
 }
 
+function normCentre(c, uKey = "") {
+  const clean = String(c ?? "").trim();
+  if (clean) return clean;
+  if (uKey === "gckharkhoda") return "929";
+  if (uKey === "pawan") return "819";
+  return "";
+}
+
 function toSyntheticEmail(username) {
   const clean = normUser(username).replace(/[^a-z0-9._-]/g, "");
   return `${clean || "center"}@mdu-portal.local`;
@@ -31,18 +39,6 @@ async function safeGet(path) {
   }
 }
 
-async function findUserByUid(uid) {
-  if (!uid) return null;
-  const usersMap = await safeGet("users");
-  if (!usersMap || typeof usersMap !== "object") return null;
-  for (const [uKey, data] of Object.entries(usersMap)) {
-    if (data && data.uid === uid) {
-      return { uKey, data };
-    }
-  }
-  return null;
-}
-
 function setPortalSecurityHooks(profile) {
   if (!window.mduPortal) return;
   window.mduPortal.updateAccountEmail = (newEmail) =>
@@ -55,9 +51,9 @@ function setPortalSecurityHooks(profile) {
 
 export async function registerCenter({ collegeName, centreCode, username, email, password }) {
   const cName = String(collegeName || "").trim();
-  const cCode = String(centreCode || "").trim();
   const uClean = String(username || "").trim();
   const uKey = normUser(uClean);
+  const cCode = normCentre(centreCode, uKey);
   const cleanEmail = String(email || "").trim() || toSyntheticEmail(uKey);
   const pass = String(password || "");
 
@@ -77,32 +73,24 @@ export async function registerCenter({ collegeName, centreCode, username, email,
   try { await sendEmailVerification(cred.user); } catch (_) {}
 
   const now = new Date().toISOString();
-  await set(ref(rtdb, `users/${uKey}`), {
+  const profilePayload = {
     uid: cred.user.uid,
     username: uClean,
+    userKey: uKey,
     collegeName: cName,
     centreCode: cCode,
     email: cleanEmail,
     emailVerified: false,
     createdAt: now
-  });
-  await update(ref(rtdb, `centers/${cCode}/profile`), {
-    collegeName: cName,
-    centreCode: cCode,
-    username: uClean,
-    ownerKey: uKey,
-    email: cleanEmail,
-    updatedAt: now
-  });
-
-  currentSessionMeta = {
-    uid: cred.user.uid,
-    username: uClean,
-    collegeName: cName,
-    centreCode: cCode,
-    email: cleanEmail,
-    emailVerified: false
   };
+
+  await Promise.all([
+    set(ref(rtdb, `users/${uKey}`), profilePayload),
+    set(ref(rtdb, `usersByUid/${cred.user.uid}`), { userKey: uKey, centreCode: cCode }),
+    update(ref(rtdb, `centers/${cCode}/users/${uKey}/profile`), profilePayload)
+  ]);
+
+  currentSessionMeta = { ...profilePayload };
   setPortalSecurityHooks(currentSessionMeta);
   return currentSessionMeta;
 }
@@ -129,39 +117,33 @@ export async function loginCenter(username, password) {
       } catch (_) {}
     }
     if (!userCred) {
-      if (rtdbUser && String(rtdbUser.password || "") === String(password)) {
-        const cCode = String(rtdbUser.centreCode || "").trim();
-        currentSessionMeta = {
-          username: rtdbUser.username || uClean,
-          collegeName: rtdbUser.collegeName || uClean,
-          centreCode: cCode,
-          email: rtdbUser.email || "",
-          emailVerified: Boolean(rtdbUser.emailVerified)
-        };
-        setPortalSecurityHooks(currentSessionMeta);
-        return currentSessionMeta;
-      }
       throw new Error(err?.message || "Invalid username or password.");
     }
   }
 
   const uid = userCred.user.uid;
-  const byUid = await findUserByUid(uid);
-  const resolvedKey = byUid?.uKey || uKey;
-  const uData = byUid?.data || rtdbUser || {};
+  const uidMap = await safeGet(`usersByUid/${uid}`);
+  const resolvedKey = normUser(uidMap?.userKey || uKey);
+  const uData = (await safeGet(`users/${resolvedKey}`)) || rtdbUser || {};
+  const centreCode = normCentre(uData.centreCode || uidMap?.centreCode, resolvedKey);
 
-  // Link UID if missing on legacy profile
-  if (resolvedKey && !uData.uid) {
-    try { await update(ref(rtdb, `users/${resolvedKey}`), { uid }); } catch (_) {}
-  }
+  const now = new Date().toISOString();
+  try {
+    await update(ref(rtdb, `usersByUid/${uid}`), { userKey: resolvedKey, centreCode, lastLoginAt: now });
+    if (resolvedKey && !uData.uid) {
+      await update(ref(rtdb, `users/${resolvedKey}`), { uid });
+    }
+  } catch (_) {}
 
-  const centreCode = String(uData.centreCode || "").trim();
-  const centreProf = centreCode ? (await safeGet(`centers/${centreCode}/profile`)) || {} : {};
+  const userCentreProf = centreCode
+    ? (await safeGet(`centers/${centreCode}/users/${resolvedKey}/profile`)) || {}
+    : {};
 
   currentSessionMeta = {
     uid,
     username: uData.username || resolvedKey || uClean,
-    collegeName: uData.collegeName || centreProf.collegeName || resolvedKey || uClean,
+    userKey: resolvedKey,
+    collegeName: userCentreProf.collegeName || uData.collegeName || resolvedKey || uClean,
     centreCode,
     email: userCred.user.email || uData.email || primaryEmail,
     emailVerified: Boolean(userCred.user.emailVerified || uData.emailVerified)
@@ -182,18 +164,27 @@ export function watchAuth(callback) {
       return callback(null);
     }
 
-    const byUid = await findUserByUid(user.uid);
-    const emailPrefix = String(user.email || "").split("@")[0];
-    const uKey = byUid?.uKey || normUser(currentSessionMeta?.username || emailPrefix);
-    const uData = byUid?.data || (uKey ? (await safeGet(`users/${uKey}`)) || {} : {});
+    const uidMap = await safeGet(`usersByUid/${user.uid}`);
+    const emailPrefix = normUser(String(user.email || "").split("@")[0]);
+    const isSynthetic = String(user.email || "").endsWith("@mdu-portal.local");
 
-    const centreCode = String(uData.centreCode || currentSessionMeta?.centreCode || "").trim();
-    const centreProf = centreCode ? (await safeGet(`centers/${centreCode}/profile`)) || {} : {};
+    const uKey = normUser(
+      uidMap?.userKey ||
+      (currentSessionMeta?.uid === user.uid ? currentSessionMeta?.username : "") ||
+      (isSynthetic ? emailPrefix : "")
+    );
+
+    const uData = uKey ? (await safeGet(`users/${uKey}`)) || {} : {};
+    const centreCode = normCentre(uData.centreCode || uidMap?.centreCode, uKey);
+    const userCentreProf = (centreCode && uKey)
+      ? (await safeGet(`centers/${centreCode}/users/${uKey}/profile`)) || {}
+      : {};
 
     const profile = {
       uid: user.uid,
-      username: uData.username || uKey || emailPrefix,
-      collegeName: uData.collegeName || centreProf.collegeName || currentSessionMeta?.collegeName || uKey || emailPrefix,
+      username: uData.username || uKey || user.email || "",
+      userKey: uKey,
+      collegeName: userCentreProf.collegeName || uData.collegeName || uKey || "Center Portal",
       centreCode,
       email: user.email || uData.email || "",
       emailVerified: Boolean(user.emailVerified || uData.emailVerified)
@@ -222,11 +213,11 @@ export async function updateAccountEmail(newEmail, { username, centreCode } = {}
   }
 
   const uKey = normUser(username || currentSessionMeta?.username || "");
-  const cCode = String(centreCode || currentSessionMeta?.centreCode || "").trim();
+  const cCode = normCentre(centreCode || currentSessionMeta?.centreCode, uKey);
   const patch = { email: cleanEmail, emailUpdatedAt: new Date().toISOString() };
   if (uKey) await update(ref(rtdb, `users/${uKey}`), patch);
-  if (cCode) {
-    try { await update(ref(rtdb, `centers/${cCode}/profile`), patch); } catch (_) {}
+  if (cCode && uKey) {
+    try { await update(ref(rtdb, `centers/${cCode}/users/${uKey}/profile`), patch); } catch (_) {}
   }
 
   if (currentSessionMeta) currentSessionMeta = { ...currentSessionMeta, email: cleanEmail };
