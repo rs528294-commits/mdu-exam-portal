@@ -124,6 +124,7 @@ function mapScheduleNode(val, sourceNode, targetUser) {
       "Exam Date": normDateISO(s?.["Exam Date"] ?? s?.Date ?? s?.date ?? s?.examDate ?? ""),
       Shift: normShift(s?.Shift ?? s?.shift ?? "Morning"),
       Class: String(s?.Class ?? s?.className ?? s?.Course ?? s?.course ?? "").trim(),
+      Semester: String(s?.Semester ?? s?.semester ?? s?.Sem ?? s?.sem ?? "").trim(),
       Subject: String(s?.Subject ?? s?.subject ?? s?.["Subject Name"] ?? "").trim()
     }))
     .filter((s) => s["Paper Code"] && (!targetUser || !s.Username || userMatches(s.Username, targetUser)));
@@ -144,7 +145,6 @@ export function subscribeSchedule(callback, usernameFilter = "") {
     if (!active || (!gotExam && !gotSched)) return;
     const map = new Map();
 
-    // Legacy/imported examSchedule first, then schedule overrides if same key
     for (const row of examRows) {
       const key = `${row["Paper Code"]}__${row["Exam Date"]}__${row.Shift.toLowerCase()}`;
       map.set(key, row);
@@ -156,6 +156,7 @@ export function subscribeSchedule(callback, usernameFilter = "") {
         ...(prev || {}),
         ...row,
         Class: row.Class || prev?.Class || "",
+        Semester: row.Semester || prev?.Semester || "",
         Subject: row.Subject || prev?.Subject || ""
       });
     }
@@ -210,13 +211,14 @@ export function subscribeSchedule(callback, usernameFilter = "") {
   };
 }
 
-export async function saveScheduleItem({ id, paperCode, date, shift, className, subject, username }) {
+export async function saveScheduleItem({ id, paperCode, date, shift, className, semester, subject, username }) {
   const qpid = normalizeQpid(paperCode);
   const dt = normDateISO(date);
   const sh = normShift(shift);
   if (!qpid || !dt) throw new Error("QPID aur Exam Date zaroori hain.");
   const code = await getMyCentreCode();
   const user = String(username || getMyUsername() || "Pawan").trim();
+  const sem = String(semester || "").trim().replace(/^sem[-\s]*/i, "");
 
   const payload = {
     Username: user,
@@ -228,6 +230,8 @@ export async function saveScheduleItem({ id, paperCode, date, shift, className, 
     Shift: sh,
     shift: sh,
     Class: String(className || "").trim(),
+    Semester: sem,
+    semester: sem,
     Subject: String(subject || "").trim(),
     updatedAt: new Date().toISOString()
   };
