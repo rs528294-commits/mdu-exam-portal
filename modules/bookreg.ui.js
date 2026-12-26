@@ -1,256 +1,1009 @@
-import {
-  loadAllBookRegisters,
-  saveBookReceiptBatch,
-  deleteBookReceiptBatch,
-  saveChiefBookRow,
-  saveCentreBookRow,
-  saveEc2mSummaryRow,
-  deleteBookRegisterRow,
-  autoSyncAnswerBooksFromMemo
-} from "../services/bookreg.service.js";
-import { normDateISO } from "../services/center-db.service.js";
+import { ref, get, set, update, remove } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { rtdb } from "../config/firebase-config.js";
 
 function esc(v) {
   return String(v ?? "")
-    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
-export function mountBookRegister(container, { username, frame }) {
-  const baseDate = normDateISO(frame?.date) || new Date().toISOString().slice(0, 10);
-  let cache = { chiefRows: [], centreRows: [], ec2mRows: [], batches: [] };
-  let activeTab = "centre";
+function normDateISO(val) {
+  if (!val && val !== 0) return "";
+  const s = String(val).trim();
+  if (/^\d{4}[-/]\d{2}[-/]\d{2}/.test(s)) return s.slice(0, 10).replace(/\//g, "-");
+  const m = s.match(/^(\d{2})[-/](\d{2})[-/](\d{4})$/);
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : s.slice(0, 10);
+}
+
+function normShift(val) {
+  const s = String(val || "Morning").trim().toLowerCase();
+  return s.includes("even") || s === "e" ? "Evening" : "Morning";
+}
+
+function normCode(val) {
+  return String(val ?? "").replace(/\.0$/, "").trim();
+}
+
+function normUser(u) {
+  return String(u || "").trim().toLowerCase();
+}
+
+function isTruthy(v) {
+  if (v === true || v === 1) return true;
+  if (!v) return false;
+  const s = String(v).trim().toLowerCase();
+  return s === "true" || s === "1" || s === "yes";
+}
+
+function nowStamp() {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(d.getDate())}-${pad(d.getMonth() + 1)}-${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function parseFrameKey(key) {
+  const m = String(key || "").trim().match(/^(\d{4}-\d{2}-\d{2})[_\s|]+(morning|evening|m|e)$/i);
+  if (!m) return { date: "", shift: "" };
+  return { date: normDateISO(m[1]), shift: normShift(m[2]) };
+}
+
+function parseNumericFromText(v) {
+  if (typeof v === "number") return v;
+  const m = String(v ?? "").match(/\d+/);
+  return m ? Number(m[0]) : 0;
+}
+
+function computeMemoShiftTotals(rawMemo, targetUser, ignoreUser) {
+  const shiftMap = {};
+  const seenStudent = {};
+  if (!rawMemo || typeof rawMemo !== "object") return [];
+  const tUser = normUser(targetUser);
+
+  const ingestCodeObj = (dt, sh, codeKey, info) => {
+    if (!info || typeof info !== "object") return;
+    const u = normUser(info.username ?? info.Username ?? "");
+    if (!ignoreUser && u && tUser && u !== "undefined" && u !== tUser) return;
+
+    const cleanDate = normDateISO(info.date ?? info.Date ?? dt);
+    const cleanShift = normShift(info.shift ?? info.Shift ?? sh);
+    if (!cleanDate) return;
+
+    const cStr = normCode(info.paperCode ?? info.PaperCode ?? codeKey) || "UNSPECIFIED";
+    const dsKey = `${cleanDate}||${cleanShift}`;
+
+    if (!shiftMap[dsKey]) {
+      shiftMap[dsKey] = {
+        date: cleanDate,
+        shift: cleanShift,
+        appeared: 0,
+        absent: 0,
+        umc: 0,
+        extra: 0,
+        consumed: 0,
+        extraRolls: []
+      };
+    }
+
+    const studentsObj = info.students && typeof info.students === "object" ? info.students : {};
+    Object.entries(studentsObj).forEach(([rollKey, st]) => {
+      if (!st || typeof st !== "object") return;
+      const roll = String(st.roll ?? st.rollNumber ?? rollKey ?? "").trim();
+      if (!roll) return;
+
+      const statusRaw = String(st.status ?? st.attendance ?? "P").trim().toUpperCase();
+      const isPres = statusRaw !== "A" && statusRaw !== "ABSENT";
+      const isUmc = isTruthy(st.isUmc ?? st.umc);
+      const isExtra = isPres && isUmc && isTruthy(st.hasExtraSheet ?? st.extraSheet);
+
+      const sObj = shiftMap[dsKey];
+      const uniqKey = `${dsKey}||${cStr}||${roll}`;
+      const prev = seenStudent[uniqKey];
+
+      if (prev) {
+        if (prev.isPres) sObj.appeared -= 1;
+        else sObj.absent -= 1;
+        if (prev.isUmc) sObj.umc -= 1;
+        if (prev.isExtra) {
+          sObj.extra -= 1;
+          const idx = sObj.extraRolls.indexOf(roll);
+          if (idx !== -1) sObj.extraRolls.splice(idx, 1);
+        }
+      }
+
+      if (isPres) sObj.appeared += 1;
+      else sObj.absent += 1;
+      if (isUmc) sObj.umc += 1;
+      if (isExtra) {
+        sObj.extra += 1;
+        if (!sObj.extraRolls.includes(roll)) sObj.extraRolls.push(roll);
+      }
+
+      seenStudent[uniqKey] = { isPres, isUmc, isExtra };
+      sObj.consumed = sObj.appeared + sObj.extra;
+    });
+  };
+
+  Object.entries(rawMemo).forEach(([frameKey, frameVal]) => {
+    if (!frameVal || typeof frameVal !== "object") return;
+    const kp = parseFrameKey(frameKey);
+    if (frameVal.students && typeof frameVal.students === "object") {
+      ingestCodeObj(kp.date, kp.shift, frameVal.paperCode ?? frameKey, frameVal);
+    } else {
+      Object.entries(frameVal).forEach(([codeKey, info]) => {
+        ingestCodeObj(kp.date, kp.shift, codeKey, info);
+      });
+    }
+  });
+
+  return Object.keys(shiftMap)
+    .sort((a, b) => {
+      const [da, sa] = a.split("||");
+      const [db, sb] = b.split("||");
+      if (da !== db) return da.localeCompare(db);
+      return (sa === "Morning" ? 0 : 1) - (sb === "Morning" ? 0 : 1);
+    })
+    .map((k) => shiftMap[k]);
+}
+
+function mapToEntries(rawObj, filterUser, ignoreUser) {
+  if (!rawObj || typeof rawObj !== "object") return [];
+  const uTarget = normUser(filterUser);
+  const out = [];
+  Object.entries(rawObj).forEach(([key, row]) => {
+    if (!row || typeof row !== "object") return;
+    const uRow = normUser(row.Username ?? row.username ?? "");
+    if (!ignoreUser && uTarget && uRow && uRow !== uTarget) return;
+    out.push({ key, row });
+  });
+  out.sort((a, b) => {
+    const na = parseInt(String(a.key).replace(/\D+/g, ""), 10) || 0;
+    const nb = parseInt(String(b.key).replace(/\D+/g, ""), 10) || 0;
+    if (na !== nb) return na - nb;
+    return String(a.key).localeCompare(String(b.key));
+  });
+  return out;
+}
+
+function nextKey(rawObj, prefix) {
+  const keys = Object.keys(rawObj || {});
+  let maxN = 0;
+  keys.forEach((k) => {
+    const m = String(k).match(new RegExp(`^${prefix}_(\\d+)$`));
+    if (m) maxN = Math.max(maxN, parseInt(m[1], 10));
+  });
+  return `${prefix}_${maxN + 1}`;
+}
+
+export function mountBookRegisterModule(container, ctx = {}) {
+  const prof = window.mduPortal?.getProfile?.() || {};
+  const centreCode = String(ctx.centreCode || prof.centreCode || "819").trim();
+  const userRaw = String(ctx.username || prof.username || "Pawan").trim();
+  const userKey = normUser(userRaw || "pawan");
+  const collegeTitle = String(prof.collegeName || "Govt. College Sampla (Rohtak)");
+
+  const paths = {
+    memo: `centers/${centreCode}/memoStates`,
+    chief: `centers/${centreCode}/chiefRegister`,
+    centre: `centers/${centreCode}/bookRegister`,
+    ec2m: `centers/${centreCode}/ec2m`,
+    batches: `centers/${centreCode}/bookBatches`,
+    answerBooks: `centers/${centreCode}/answerBooks`
+  };
+
+  let cache = {
+    memoShifts: [],
+    chief: [],
+    centre: [],
+    ec2m: [],
+    batches: [],
+    rawChief: {},
+    rawCentre: {},
+    rawEc2m: {},
+    rawBatches: {}
+  };
 
   container.innerHTML = `
-    <div class="subbox row" style="justify-content:space-between;">
-      <div>
-        <h3 style="margin:0;">8. MDU Answer-Book Registers &amp; Ec-2(m) Hub</h3>
-        <small style="color:#475569;">Multi-batch receipts, Chief/Centre registers, Ec-2(m), Auto-Sync &amp; Print.</small>
-      </div>
-      <div class="row">
-        <button type="button" class="ghost abr-tab" data-t="chief">1. Chief Register</button>
-        <button type="button" class="secondary abr-tab" data-t="centre">2. Centre Register</button>
-        <button type="button" class="ghost abr-tab" data-t="ec2m">3. Ec-2(m)</button>
-        <button type="button" id="abrToggleBatchBtn" class="ghost">📦 Receipt Batches</button>
-        <button type="button" id="abrSyncBtn" class="warn">⚡ Auto-Sync Memo</button>
-        <button type="button" id="abrRefreshBtn" class="ghost">Refresh</button>
-      </div>
-    </div>
+    <style>
+      .abr-wrap { font-family: Arial, sans-serif; color: #0f172a; }
+      .abr-toolbar { display:flex; flex-wrap:wrap; gap:6px; }
+      .abr-grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap:8px; margin-bottom:10px; }
+      .abr-field label { display:block; font-size:11.5px; font-weight:700; margin-bottom:3px; color:#334155; }
+      .abr-field input, .abr-field select { width:100%; }
+      .abr-sheet { background:#fff; color:#000; border:1.5px solid #000; border-radius:6px; padding:12px 14px; overflow-x:auto; }
+      .abr-sheet table { width:100%; border-collapse:collapse; font-size:11.5px; text-align:center; }
+      .abr-sheet th, .abr-sheet td { border:1px solid #000; padding:4px 6px; }
+      .abr-sheet th { background:#f1f5f9; }
+      .abr-kpi { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:8px; margin-bottom:10px; }
+      .abr-kpi div { background:#fff; border:1px solid #cbd5e1; border-radius:6px; padding:8px 10px; font-size:12.5px; font-weight:700; }
+    </style>
 
-    <div id="abrMsg" class="ok"></div>
-    <div id="abrErr" class="err"></div>
-
-    <div id="abrBatchBox" class="subbox hidden">
-      <strong>Answer-Book Receipt Batches</strong>
-      <input type="hidden" id="batchId" />
-      <div class="row" style="margin:8px 0;">
-        <input type="date" id="batchDate" value="${esc(baseDate)}" />
-        <select id="batchShift"><option value="Morning">Morning</option><option value="Evening">Evening</option></select>
-        <input type="number" id="batchQty" placeholder="Qty (e.g. 5000)" style="width:130px;" />
-        <input type="text" id="batchRef" placeholder="Challan / Ref" style="width:140px;" />
-        <input type="text" id="batchSerial" placeholder="Serial Range" style="width:150px;" />
-        <button type="button" id="batchSaveBtn">Save Batch</button>
+    <div class="abr-wrap">
+      <div class="subbox row" style="justify-content:space-between;">
+        <div class="row">
+          <h3 style="margin:0;">8. Answer Book Register</h3>
+          <span class="badge badge-base">Centre ${esc(centreCode)}</span>
+        </div>
+        <div class="abr-toolbar">
+          <button type="button" class="ghost" data-abr-tab="chief">1️⃣ Chief Register</button>
+          <button type="button" class="ghost" data-abr-tab="centre">2️⃣ Centre Register</button>
+          <button type="button" class="ghost" data-abr-tab="ec2m">3️⃣ Ec-2(m) Statement</button>
+          <button type="button" class="secondary" id="abrToggleBatchBtn">📦 Receipt Batches</button>
+          <button type="button" class="warn" id="abrSyncMemoBtn">⚡ Auto-Sync (Batches + Memo)</button>
+          <button type="button" class="ghost" id="abrExcelBtn">📥 Excel</button>
+          <button type="button" id="abrRefreshBtn">🔄 Refresh</button>
+        </div>
       </div>
-      <div id="abrBatchTable"></div>
-    </div>
 
-    <!-- CHIEF -->
-    <div id="abrPaneChief" class="hidden">
-      <div class="subbox row">
-        <input type="hidden" id="chfId" />
-        <input id="chfSession" placeholder="Session" style="width:110px;" />
-        <input id="chfFolio" placeholder="Folio" style="width:80px;" />
-        <input id="chfOpenA" type="number" placeholder="Open (A)" style="width:100px;" />
-        <input id="chfRecB" type="number" placeholder="Rec (B)" style="width:100px;" />
-        <input id="chfRef" placeholder="Challan / Ref" style="width:140px;" />
-        <input id="chfIssued" type="number" placeholder="Issued" style="width:100px;" />
-        <input id="chfIssuedSer" placeholder="Issued Serials" style="width:140px;" />
-        <input id="chfDmgQty" type="number" placeholder="Dmg Qty" style="width:90px;" />
-        <input id="chfDmgSer" placeholder="Dmg Serials" style="width:120px;" />
-        <button type="button" id="chfSaveBtn">Save Chief</button>
+      <div id="abrErr" class="err"></div>
+      <div id="abrOk" class="ok"></div>
+
+      <div class="abr-kpi">
+        <div>Memo Shifts: <span id="abrKpiShifts">0</span></div>
+        <div>Total Appeared (P): <span id="abrKpiApp">0</span></div>
+        <div>Extra Sheets (UMC): <span id="abrKpiExt">0</span></div>
+        <div>Total Consumed: <span id="abrKpiCons">0</span></div>
       </div>
-      <div id="abrChiefBox"></div>
-    </div>
 
-    <!-- CENTRE -->
-    <div id="abrPaneCentre">
-      <div class="subbox row">
-        <input type="hidden" id="ctrId" />
-        <input id="ctrSession" placeholder="Session" style="width:110px;" />
-        <input id="ctrFolio" placeholder="Folio" style="width:80px;" />
-        <input type="date" id="ctrDate" value="${esc(baseDate)}" />
-        <select id="ctrShift"><option value="Morning">Morning</option><option value="Evening">Evening</option></select>
-        <input id="ctrOpen" type="number" placeholder="Opening" style="width:100px;" />
-        <input id="ctrRec" type="number" placeholder="Received" style="width:100px;" />
-        <input id="ctrRef" placeholder="Chief Ref" style="width:120px;" />
-        <input id="ctrApp" type="number" placeholder="Appeared" style="width:95px;" />
-        <input id="ctrCons" type="number" placeholder="Consumed" style="width:100px;" />
-        <input id="ctrRange" placeholder="Serial Range" style="width:140px;" />
-        <input id="ctrDmg" type="number" placeholder="Dmg Qty" style="width:85px;" />
-        <input id="ctrRet" type="number" placeholder="Ret Qty" style="width:85px;" />
-        <button type="button" id="ctrSaveBtn">Save Centre</button>
+      <!-- Receipt Batches Box -->
+      <div id="abrBatchBox" class="subbox hidden">
+        <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+          <strong>📦 Answer-Book Receipt Batches (Multi-Batch Supply)</strong>
+          <span id="batchModeBadge" class="badge badge-base">New Batch</span>
+        </div>
+        <input type="hidden" id="batchEditKey" value="" />
+        <div class="abr-grid">
+          <div class="abr-field"><label>Date</label><input id="batchDate" type="date" /></div>
+          <div class="abr-field"><label>Shift</label><select id="batchShift"><option value="Morning">Morning</option><option value="Evening">Evening</option></select></div>
+          <div class="abr-field"><label>Qty</label><input id="batchQty" type="number" min="0" placeholder="5000" /></div>
+          <div class="abr-field"><label>Challan / Ref</label><input id="batchRef" type="text" placeholder="Challan No." /></div>
+          <div class="abr-field"><label>Serial Range</label><input id="batchSerial" type="text" placeholder="1001-6000" /></div>
+          <div class="abr-field" style="display:flex;align-items:flex-end;gap:6px;">
+            <button type="button" id="batchSaveBtn" style="width:100%;">➕ Save Batch</button>
+            <button type="button" class="ghost" id="batchCancelBtn">✖</button>
+          </div>
+        </div>
+        <div class="abr-sheet">
+          <table>
+            <thead><tr><th>Date</th><th>Shift</th><th>Qty</th><th>Challan/Ref</th><th>Serial Range</th><th>Action</th></tr></thead>
+            <tbody id="batchTableBody"></tbody>
+          </table>
+        </div>
       </div>
-      <div id="abrCentreBox"></div>
-    </div>
 
-    <!-- EC-2(m) -->
-    <div id="abrPaneEc2m" class="hidden">
-      <div class="subbox row">
-        <input type="hidden" id="ecId" />
-        <input id="ecSession" placeholder="Session" style="width:120px;" />
-        <input id="ecStation" value="Sampla (Rohtak)" placeholder="Station" style="width:150px;" />
-        <input id="ecBuilding" value="Govt. College Sampla" placeholder="Building" style="width:180px;" />
-        <input id="ecS36" type="number" placeholder="36p Open" style="width:95px;" />
-        <input id="ecR36" type="number" placeholder="36p Rec" style="width:95px;" />
-        <input id="ecC36" type="number" placeholder="36p Cons" style="width:95px;" />
-        <input id="ecD36" type="number" placeholder="36p Dmg" style="width:95px;" />
-        <input id="ecRemarks" placeholder="Remarks" style="width:180px;" />
-        <button type="button" id="ecSaveBtn">Save Ec-2(m)</button>
+      <!-- TAB 1: CHIEF REGISTER -->
+      <div id="abrTabChief" class="hidden">
+        <div class="subbox">
+          <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+            <strong>Register of the Superintendent-in-Chief (36 Pages)</strong>
+            <span id="chfModeBadge" class="badge badge-base">New Entry</span>
+          </div>
+          <input type="hidden" id="chfEditKey" value="" />
+          <div class="abr-grid">
+            <div class="abr-field"><label>Session</label><input id="chfSession" type="text" value="Dec 2026" /></div>
+            <div class="abr-field"><label>Folio No.</label><input id="chfFolio" type="text" value="01" /></div>
+            <div class="abr-field"><label>Date/Entry</label><input id="chfEntry" type="text" placeholder="2026-12-11 / Morning" /></div>
+            <div class="abr-field"><label>Opening (A)</label><input id="chfOpenA" type="number" value="0" /></div>
+            <div class="abr-field"><label>Received (B)</label><input id="chfRecB" type="number" value="0" /></div>
+            <div class="abr-field"><label>Challan / Ref</label><input id="chfRef" type="text" /></div>
+            <div class="abr-field"><label>Centre No.</label><input id="chfCentre" type="text" value="${esc(centreCode)}" /></div>
+            <div class="abr-field"><label>Issued Qty</label><input id="chfIssued" type="number" value="0" /></div>
+            <div class="abr-field"><label>Issued Serials</label><input id="chfIssuedSer" type="text" /></div>
+            <div class="abr-field"><label>Damaged Qty</label><input id="chfDmgQty" type="number" value="0" /></div>
+            <div class="abr-field"><label>Damaged Serials</label><input id="chfDmgSer" type="text" /></div>
+          </div>
+          <div class="row">
+            <button type="button" id="chfSaveBtn">💾 Save Chief Entry</button>
+            <button type="button" class="ghost" id="chfCancelBtn">✖ Cancel</button>
+            <button type="button" class="secondary" id="chfPrintBtn">🖨️ Print Official</button>
+          </div>
+        </div>
+        <div id="abrChiefSheet" class="abr-sheet"></div>
       </div>
-      <div id="abrEc2mBox"></div>
-    </div>
 
-    <div class="row" style="justify-content:flex-end;margin-top:10px;">
-      <button type="button" id="abrPrintBtn" class="secondary">Print Active Register</button>
+      <!-- TAB 2: CENTRE REGISTER -->
+      <div id="abrTabCentre">
+        <div class="subbox">
+          <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+            <strong>Register of the Centre Superintendent (36 Pages) — Synced With Memo Totals</strong>
+            <div class="row">
+              <span id="ctrModeBadge" class="badge badge-base">New Entry</span>
+              <button type="button" class="ghost" id="ctrCarryBtn">↩️ Carry-Forward Opening</button>
+              <button type="button" class="ghost" id="ctrFromMemoBtn">⚡ Pull Shift From Memo</button>
+            </div>
+          </div>
+          <input type="hidden" id="ctrEditKey" value="" />
+          <div class="abr-grid">
+            <div class="abr-field"><label>Date</label><input id="ctrDate" type="date" /></div>
+            <div class="abr-field"><label>Shift</label><select id="ctrShift"><option value="Morning">Morning</option><option value="Evening">Evening</option></select></div>
+            <div class="abr-field"><label>Session</label><input id="ctrSession" type="text" value="Dec 2026" /></div>
+            <div class="abr-field"><label>Folio No.</label><input id="ctrFolio" type="text" value="01" /></div>
+            <div class="abr-field"><label>Opening Stock</label><input id="ctrOpen" type="number" value="0" /></div>
+            <div class="abr-field"><label>Received</label><input id="ctrRec" type="number" value="0" /></div>
+            <div class="abr-field"><label>Chief Ref</label><input id="ctrChiefRef" type="text" /></div>
+            <div class="abr-field"><label>Appeared (Memo P)</label><input id="ctrApp" type="number" value="0" /></div>
+            <div class="abr-field"><label>Consumed (P+Extra)</label><input id="ctrCons" type="number" value="0" /></div>
+            <div class="abr-field"><label>Serial Range</label><input id="ctrRange" type="text" /></div>
+            <div class="abr-field"><label>Damaged Qty</label><input id="ctrDmgQty" type="number" value="0" /></div>
+            <div class="abr-field"><label>Damaged Serials</label><input id="ctrDmgSer" type="text" /></div>
+            <div class="abr-field"><label>Returned Qty</label><input id="ctrRetQty" type="number" value="0" /></div>
+            <div class="abr-field"><label>Returned Serials</label><input id="ctrRetSer" type="text" /></div>
+          </div>
+          <div class="row">
+            <button type="button" id="ctrSaveBtn">💾 Save Centre Entry</button>
+            <button type="button" class="ghost" id="ctrCancelBtn">✖ Cancel</button>
+            <button type="button" class="secondary" id="ctrPrintBtn">🖨️ Print Official</button>
+          </div>
+        </div>
+        <div id="abrCentreSheet" class="abr-sheet"></div>
+      </div>
+
+      <!-- TAB 3: EC-2(m) STATEMENT -->
+      <div id="abrTabEc2m" class="hidden">
+        <div class="subbox">
+          <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+            <strong>MDU Ec-2(m) — Statement Showing Disposal of Blank Answer-Books</strong>
+            <div class="row">
+              <span id="ecModeBadge" class="badge badge-base">New Entry</span>
+              <button type="button" class="ghost" id="ecAutoBtn">↩️ Auto-Fill From Centre &amp; Memo</button>
+            </div>
+          </div>
+          <input type="hidden" id="ecEditKey" value="" />
+          <div class="abr-grid">
+            <div class="abr-field"><label>Station</label><input id="ecStation" type="text" value="Sampla (Rohtak)" /></div>
+            <div class="abr-field"><label>Building</label><input id="ecBuilding" type="text" value="${esc(collegeTitle)}" /></div>
+            <div class="abr-field"><label>Session</label><input id="ecSession" type="text" value="Dec 2026" /></div>
+            <div class="abr-field"><label>36p Open</label><input id="ecS36" type="number" value="0" /></div>
+            <div class="abr-field"><label>36p Rec</label><input id="ecR36" type="number" value="0" /></div>
+            <div class="abr-field"><label>36p Cons</label><input id="ecC36" type="number" value="0" /></div>
+            <div class="abr-field"><label>36p Trf</label><input id="ecT36" type="number" value="0" /></div>
+            <div class="abr-field"><label>36p Dmg</label><input id="ecD36" type="number" value="0" /></div>
+            <div class="abr-field"><label>40p Open</label><input id="ecS40" type="number" value="0" /></div>
+            <div class="abr-field"><label>40p Rec</label><input id="ecR40" type="number" value="0" /></div>
+            <div class="abr-field"><label>40p Cons</label><input id="ecC40" type="number" value="0" /></div>
+            <div class="abr-field"><label>Sup Open</label><input id="ecSSup" type="number" value="0" /></div>
+            <div class="abr-field"><label>Sup Rec</label><input id="ecRSup" type="number" value="0" /></div>
+            <div class="abr-field"><label>Sup Cons</label><input id="ecCSup" type="number" value="0" /></div>
+            <div class="abr-field" style="grid-column:span 2;"><label>Remarks</label><input id="ecRemarks" type="text" /></div>
+          </div>
+          <div class="row">
+            <button type="button" id="ecSaveBtn">💾 Save Ec-2(m)</button>
+            <button type="button" class="ghost" id="ecCancelBtn">✖ Cancel</button>
+            <button type="button" class="secondary" id="ecPrintBtn">🖨️ Print Official Ec-2(m)</button>
+          </div>
+        </div>
+        <div id="abrEc2mSheet" class="abr-sheet"></div>
+      </div>
     </div>
   `;
 
-  const setOk = (m) => { container.querySelector("#abrMsg").textContent = m || ""; container.querySelector("#abrErr").textContent = ""; };
-  const setErr = (m) => { container.querySelector("#abrErr").textContent = m || ""; container.querySelector("#abrMsg").textContent = ""; };
+  const setErr = (m) => {
+    container.querySelector("#abrErr").textContent = m || "";
+    if (m) container.querySelector("#abrOk").textContent = "";
+  };
+  const setOk = (m) => {
+    container.querySelector("#abrOk").textContent = m || "";
+    if (m) container.querySelector("#abrErr").textContent = "";
+  };
 
-  function showTab(t) {
-    activeTab = t;
-    container.querySelector("#abrPaneChief").classList.toggle("hidden", t !== "chief");
-    container.querySelector("#abrPaneCentre").classList.toggle("hidden", t !== "centre");
-    container.querySelector("#abrPaneEc2m").classList.toggle("hidden", t !== "ec2m");
+  function setActiveTab(tab) {
+    container.querySelectorAll("[data-abr-tab]").forEach((b) => b.classList.toggle("active", b.dataset.abrTab === tab));
+    container.querySelector("#abrTabChief").classList.toggle("hidden", tab !== "chief");
+    container.querySelector("#abrTabCentre").classList.toggle("hidden", tab !== "centre");
+    container.querySelector("#abrTabEc2m").classList.toggle("hidden", tab !== "ec2m");
   }
 
-  function renderAll() {
-    container.querySelector("#abrBatchTable").innerHTML = `<table><thead><tr><th>Date</th><th>Shift</th><th>Qty</th><th>Ref</th><th>Serials</th><th>Action</th></tr></thead><tbody>${
-      (cache.batches || []).map((b) => `<tr><td>${esc(b.date)}</td><td>${esc(b.shift)}</td><td><b>${b.qty}</b></td><td>${esc(b.challanRef)}</td><td>${esc(b.serialRange)}</td><td><button type="button" class="ghost b-del" data-id="${esc(b.id)}">Del</button></td></tr>`).join("") || `<tr><td colspan="6">No batches.</td></tr>`
-    }</tbody></table>`;
-    container.querySelectorAll(".b-del").forEach((btn) => btn.addEventListener("click", async () => {
-      await deleteBookReceiptBatch(btn.dataset.id);
-      await refresh();
-      setOk("Batch deleted.");
-    }));
-
-    const mkTable = (type, headers, rows, colsIdx) => `<table><thead><tr>${headers.map((h) => `<th>${esc(h)}</th>`).join("")}<th>Action</th></tr></thead><tbody>${
-      rows.map((obj) => `<tr>${colsIdx.map((i) => `<td>${esc(obj.vals?.[i] ?? "")}</td>`).join("")}<td><button type="button" class="ghost r-del" data-t="${type}" data-id="${esc(obj.id)}">Del</button></td></tr>`).join("") || `<tr><td colspan="${headers.length + 1}">No entries.</td></tr>`
-    }</tbody></table>`;
-
-    container.querySelector("#abrChiefBox").innerHTML = mkTable("chief", ["Entry", "Open", "Rec", "Ref", "Total", "Issued", "Serials", "Dmg", "Closing"], cache.chiefRows, [4, 5, 6, 7, 8, 10, 11, 12, 14]);
-    container.querySelector("#abrCentreBox").innerHTML = mkTable("centre", ["Date/Shift", "Open", "Rec", "Total", "App", "Cons", "Range", "Dmg", "Closing", "Ret"], cache.centreRows, [5, 6, 7, 9, 10, 11, 12, 13, 14, 15]);
-    container.querySelector("#abrEc2mBox").innerHTML = mkTable("ec2m", ["Session", "36p Open", "36p Rec", "36p Cons", "36p Dmg", "36p Bal", "Remarks"], cache.ec2mRows, [4, 5, 6, 7, 9, 10, 23]);
-
-    container.querySelectorAll(".r-del").forEach((btn) => btn.addEventListener("click", async () => {
-      await deleteBookRegisterRow(btn.dataset.t, btn.dataset.id);
-      await refresh();
-      setOk("Row deleted.");
-    }));
+  function updateMemoKpis() {
+    const shifts = cache.memoShifts || [];
+    const app = shifts.reduce((s, x) => s + (x.appeared || 0), 0);
+    const ext = shifts.reduce((s, x) => s + (x.extra || 0), 0);
+    const cons = shifts.reduce((s, x) => s + (x.consumed || 0), 0);
+    container.querySelector("#abrKpiShifts").textContent = String(shifts.length);
+    container.querySelector("#abrKpiApp").textContent = String(app);
+    container.querySelector("#abrKpiExt").textContent = String(ext);
+    container.querySelector("#abrKpiCons").textContent = String(cons);
   }
 
-  async function refresh() {
-    cache = await loadAllBookRegisters(username);
-    renderAll();
+  function renderBatches() {
+    const tb = container.querySelector("#batchTableBody");
+    if (!cache.batches.length) {
+      tb.innerHTML = `<tr><td colspan="6" style="color:#64748b;">Koi receipt batch nahi hai.</td></tr>`;
+      return;
+    }
+    tb.innerHTML = cache.batches.map(({ key, row }) => `
+      <tr>
+        <td>${esc(row.date || "")}</td>
+        <td>${esc(row.shift || "")}</td>
+        <td><b>${Number(row.qty) || 0}</b></td>
+        <td>${esc(row.challanRef || "")}</td>
+        <td>${esc(row.serialRange || "")}</td>
+        <td>
+          <button type="button" class="ghost" data-batch-edit="${esc(key)}">Edit</button>
+          <button type="button" class="ghost" data-batch-del="${esc(key)}">Del</button>
+        </td>
+      </tr>
+    `).join("");
   }
 
-  container.querySelectorAll(".abr-tab").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.t)));
-  container.querySelector("#abrToggleBatchBtn").addEventListener("click", () => container.querySelector("#abrBatchBox").classList.toggle("hidden"));
-  container.querySelector("#abrRefreshBtn").addEventListener("click", refresh);
+  function renderChief() {
+    const el = container.querySelector("#abrChiefSheet");
+    const rowsHtml = cache.chief.length
+      ? cache.chief.map(({ key, row }) => {
+          const openA = Number(row["Opening (A)"] ?? row.openingA ?? 0) || 0;
+          const recB = Number(row["Received (B)"] ?? row.receivedB ?? 0) || 0;
+          const tot = openA + recB;
+          const iss = Number(row["Issued Qty"] ?? row.issuedQty ?? 0) || 0;
+          const dmg = Number(row["Damaged Qty"] ?? row.damagedQty ?? 0) || 0;
+          const bal = tot - iss - dmg;
+          return `
+            <tr>
+              <td>${esc(row["Date/Entry No"] ?? row.entryNo ?? "")}</td>
+              <td>${openA}</td><td>${recB}</td><td>${esc(row["Challan/Ref"] ?? "")}</td>
+              <td><b>${tot}</b></td><td>${esc(row["Centre No"] ?? "")}</td><td>${iss}</td>
+              <td style="text-align:left;">${esc(row["Issued Serial Nos"] ?? "")}</td>
+              <td>${dmg}</td><td><b>${bal}</b></td>
+              <td>
+                <button type="button" class="ghost" data-chf-edit="${esc(key)}">Edit</button>
+                <button type="button" class="ghost" data-chf-del="${esc(key)}">Del</button>
+              </td>
+            </tr>
+          `;
+        }).join("")
+      : `<tr><td colspan="11" style="color:#64748b;">No entries yet.</td></tr>`;
 
-  container.querySelector("#batchSaveBtn").addEventListener("click", async () => {
-    const res = await saveBookReceiptBatch(username, {
-      id: container.querySelector("#batchId").value,
-      date: container.querySelector("#batchDate").value,
-      shift: container.querySelector("#batchShift").value,
-      qty: container.querySelector("#batchQty").value,
-      challanRef: container.querySelector("#batchRef").value,
-      serialRange: container.querySelector("#batchSerial").value
+    el.innerHTML = `
+      <div style="text-align:center;font-weight:700;margin-bottom:6px;">
+        MAHARSHI DAYANAND UNIVERSITY, ROHTAK — Superintendent-in-Chief Register (36 Pages)
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Date/Entry</th><th>Open(A)</th><th>Rec(B)</th><th>Ref</th><th>Total</th>
+            <th>Centre</th><th>Issued</th><th>Serials</th><th>Dmg</th><th>Closing</th><th>Action</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    `;
+  }
+
+  function renderCentre() {
+    const el = container.querySelector("#abrCentreSheet");
+    let totCons = 0;
+    let lastBal = 0;
+    const rowsHtml = cache.centre.length
+      ? cache.centre.map(({ key, row }) => {
+          const openS = Number(row["Opening Stock"] ?? row.openingStock ?? 0) || 0;
+          const recS = Number(row["Received"] ?? row.received ?? 0) || 0;
+          const totS = openS + recS;
+          const appS = Number(row["Appeared"] ?? row.appeared ?? 0) || 0;
+          const consS = Number(row["Consumed"] ?? row.consumed ?? 0) || 0;
+          const dmgS = parseNumericFromText(row["Damaged Qty & Serials"] ?? row.damagedQty ?? 0);
+          const retS = parseNumericFromText(row["Returned Qty & Serials"] ?? row.returnedQty ?? 0);
+          const balS = totS - consS - dmgS - retS;
+          totCons += consS;
+          lastBal = balS;
+          return `
+            <tr>
+              <td>${esc(row["Date_Session_Entry"] ?? row.entryLabel ?? "")}</td>
+              <td>${openS}</td><td>${recS}</td><td>${esc(row["Chief Folio_Entry"] ?? "")}</td>
+              <td><b>${totS}</b></td><td>${appS}</td><td><b>${consS}</b></td>
+              <td style="text-align:left;">${esc(row["Sr No Range"] ?? "")}</td>
+              <td>${esc(row["Damaged Qty & Serials"] ?? "0")}</td>
+              <td><b>${balS}</b></td><td>${esc(row["Returned Qty & Serials"] ?? "")}</td>
+              <td>
+                <button type="button" class="ghost" data-ctr-edit="${esc(key)}">Edit</button>
+                <button type="button" class="ghost" data-ctr-del="${esc(key)}">Del</button>
+              </td>
+            </tr>
+          `;
+        }).join("")
+      : `<tr><td colspan="11" style="color:#64748b;">No entries yet.</td></tr>`;
+
+    el.innerHTML = `
+      <div style="text-align:center;font-weight:700;margin-bottom:4px;">
+        MAHARSHI DAYANAND UNIVERSITY, ROHTAK — Centre Superintendent Register (36 Pages)
+      </div>
+      <div class="small" style="display:flex;justify-content:space-between;margin-bottom:6px;">
+        <span><b>Institution:</b> ${esc(collegeTitle)}</span>
+        <span><b>Centre No.:</b> ${esc(centreCode)}</span>
+        <span><b>Total Consumed:</b> ${totCons} | <b>Closing:</b> ${lastBal}</span>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Date/Session</th><th>Open</th><th>Rec.</th><th>Ref</th><th>Total</th>
+            <th>App.</th><th>Cons.</th><th>Range</th><th>Dmg</th><th>Closing</th><th>Ret.</th><th>Action</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    `;
+  }
+
+  function renderEc2m() {
+    const el = container.querySelector("#abrEc2mSheet");
+    const latestEntry = cache.ec2m[cache.ec2m.length - 1];
+    const r = latestEntry?.row || {};
+    const s36 = Number(r.Stock_36 || 0), r36 = Number(r.Rec_36 || 0), c36 = Number(r.Cons_36 || 0), t36 = Number(r.Trans_36 || 0), d36 = Number(r.Dmg_36 || 0);
+    const b36 = (s36 + r36) - c36 - t36 - d36;
+    const s40 = Number(r.Stock_40 || 0), r40 = Number(r.Rec_40 || 0), c40 = Number(r.Cons_40 || 0), b40 = (s40 + r40) - c40;
+    const sSup = Number(r.Stock_Sup || 0), rSup = Number(r.Rec_Sup || 0), cSup = Number(r.Cons_Sup || 0), bSup = (sSup + rSup) - cSup;
+
+    const listRows = cache.ec2m.map(({ key, row }) => `
+      <tr>
+        <td>${esc(row.Session || "")}</td>
+        <td>${Number(row.Stock_36 || 0)}</td><td>${Number(row.Cons_36 || 0)}</td><td><b>${Number(row.Bal_36 || 0)}</b></td>
+        <td style="text-align:left;">${esc(row.Remarks || "")}</td>
+        <td>
+          <button type="button" class="ghost" data-ec-edit="${esc(key)}">Edit</button>
+          <button type="button" class="ghost" data-ec-del="${esc(key)}">Del</button>
+        </td>
+      </tr>
+    `).join("") || `<tr><td colspan="6" style="color:#64748b;">No Ec-2(m) saved yet.</td></tr>`;
+
+    el.innerHTML = `
+      <div style="text-align:center;font-weight:700;margin-bottom:6px;">
+        MDU Ec-2(m) — Statement Showing Disposal of Blank Answer-Books (Centre ${esc(centreCode)})
+      </div>
+      <table>
+        <thead><tr><th style="text-align:left;">Particulars</th><th>36 Pages</th><th>40 Pages</th><th>Supplementary</th><th>Remarks</th></tr></thead>
+        <tbody>
+          <tr><td style="text-align:left;">1. Opening stock</td><td>${s36}</td><td>${s40}</td><td>${sSup}</td><td rowspan="6">${esc(r.Remarks || "")}</td></tr>
+          <tr><td style="text-align:left;">2. Received</td><td>${r36}</td><td>${r40}</td><td>${rSup}</td></tr>
+          <tr><td style="text-align:left;"><b>3. Total</b></td><td><b>${s36 + r36}</b></td><td><b>${s40 + r40}</b></td><td><b>${sSup + rSup}</b></td></tr>
+          <tr><td style="text-align:left;">4. Consumed</td><td>${c36}</td><td>${c40}</td><td>${cSup}</td></tr>
+          <tr><td style="text-align:left;">5. Damaged / Transferred</td><td>${d36 + t36}</td><td>0</td><td>0</td></tr>
+          <tr><td style="text-align:left;"><b>6. BALANCE</b></td><td><b>${b36}</b></td><td><b>${b40}</b></td><td><b>${bSup}</b></td></tr>
+        </tbody>
+      </table>
+      <table style="margin-top:10px;">
+        <thead><tr><th>Session</th><th>36p Open</th><th>36p Cons</th><th>36p Bal</th><th>Remarks</th><th>Action</th></tr></thead>
+        <tbody>${listRows}</tbody>
+      </table>
+    `;
+  }
+
+  async function loadAll() {
+    setErr("");
+    const [memoSnap, chfSnap, ctrSnap, ecSnap, batchSnap] = await Promise.all([
+      get(ref(rtdb, paths.memo)).catch(() => null),
+      get(ref(rtdb, paths.chief)).catch(() => null),
+      get(ref(rtdb, paths.centre)).catch(() => null),
+      get(ref(rtdb, paths.ec2m)).catch(() => null),
+      get(ref(rtdb, paths.batches)).catch(() => null)
+    ]);
+
+    const memoRaw = memoSnap?.exists() ? memoSnap.val() : {};
+    let shifts = computeMemoShiftTotals(memoRaw, userKey, false);
+    if (!shifts.length) shifts = computeMemoShiftTotals(memoRaw, userKey, true);
+    cache.memoShifts = shifts;
+
+    cache.rawChief = chfSnap?.exists() ? chfSnap.val() : {};
+    cache.rawCentre = ctrSnap?.exists() ? ctrSnap.val() : {};
+    cache.rawEc2m = ecSnap?.exists() ? ecSnap.val() : {};
+    cache.rawBatches = batchSnap?.exists() ? batchSnap.val() : {};
+
+    cache.chief = mapToEntries(cache.rawChief, userKey, false);
+    if (!cache.chief.length) cache.chief = mapToEntries(cache.rawChief, userKey, true);
+
+    cache.centre = mapToEntries(cache.rawCentre, userKey, false);
+    if (!cache.centre.length) cache.centre = mapToEntries(cache.rawCentre, userKey, true);
+
+    cache.ec2m = mapToEntries(cache.rawEc2m, userKey, false);
+    if (!cache.ec2m.length) cache.ec2m = mapToEntries(cache.rawEc2m, userKey, true);
+
+    cache.batches = mapToEntries(cache.rawBatches, userKey, false);
+    if (!cache.batches.length) cache.batches = mapToEntries(cache.rawBatches, userKey, true);
+
+    updateMemoKpis();
+    renderBatches();
+    renderChief();
+    renderCentre();
+    renderEc2m();
+    setOk(`Loaded ${cache.memoShifts.length} memo shifts, ${cache.centre.length} centre rows, ${cache.batches.length} batches.`);
+  }
+
+  function pullSelectedMemoShiftIntoCentre() {
+    const dt = normDateISO(container.querySelector("#ctrDate").value);
+    const sh = normShift(container.querySelector("#ctrShift").value);
+    const match = cache.memoShifts.find((s) => s.date === dt && s.shift === sh);
+    if (!match) return setErr(`Memo mein ${dt} (${sh}) ka record nahi mila.`);
+    container.querySelector("#ctrApp").value = match.appeared;
+    container.querySelector("#ctrCons").value = match.consumed;
+    container.querySelector("#ctrRetSer").value = match.extraRolls.length ? `Extra: ${match.extraRolls.join(", ")}` : "";
+    setOk(`Pulled from Memo: ${dt} ${sh} → Appeared ${match.appeared}, Consumed ${match.consumed}.`);
+  }
+
+  function carryForwardOpening() {
+    if (!cache.centre.length) return setErr("Carry-forward ke liye Centre Register mein pehle entry honi chahiye.");
+    const last = cache.centre[cache.centre.length - 1].row;
+    const openS = Number(last["Opening Stock"] ?? last.openingStock ?? 0) || 0;
+    const recS = Number(last["Received"] ?? last.received ?? 0) || 0;
+    const consS = Number(last["Consumed"] ?? last.consumed ?? 0) || 0;
+    const dmgS = parseNumericFromText(last["Damaged Qty & Serials"] ?? 0);
+    const bal = (openS + recS) - consS - dmgS;
+    container.querySelector("#ctrOpen").value = bal;
+    setOk(`Carry-forward Opening set to ${bal}.`);
+  }
+
+  function autoFillEc2m() {
+    let open36 = cache.centre.length ? (Number(cache.centre[0].row["Opening Stock"] ?? 0) || 0) : 0;
+    let rec36 = 0, cons36 = 0, dmg36 = 0;
+    cache.centre.forEach(({ row }) => {
+      rec36 += Number(row["Received"] ?? 0) || 0;
+      cons36 += Number(row["Consumed"] ?? 0) || 0;
+      dmg36 += parseNumericFromText(row["Damaged Qty & Serials"] ?? 0);
     });
-    if (!res.success) return setErr(res.msg);
-    container.querySelector("#batchId").value = "";
-    await refresh();
-    setOk(res.msg);
-  });
+    if (!cache.centre.length && cache.memoShifts.length) {
+      cons36 = cache.memoShifts.reduce((s, x) => s + (x.consumed || 0), 0);
+    }
+    container.querySelector("#ecS36").value = open36;
+    container.querySelector("#ecR36").value = rec36;
+    container.querySelector("#ecC36").value = cons36;
+    container.querySelector("#ecD36").value = dmg36;
+    setOk(`Auto-filled Ec-2(m): Open ${open36}, Rec ${rec36}, Cons ${cons36}, Dmg ${dmg36}.`);
+  }
 
-  container.querySelector("#chfSaveBtn").addEventListener("click", async () => {
-    const res = await saveChiefBookRow(username, {
-      id: container.querySelector("#chfId").value,
-      session: container.querySelector("#chfSession").value,
-      folioNo: container.querySelector("#chfFolio").value,
-      openingA: container.querySelector("#chfOpenA").value,
-      receivedB: container.querySelector("#chfRecB").value,
-      challanRef: container.querySelector("#chfRef").value,
-      issuedQty: container.querySelector("#chfIssued").value,
-      issuedSerials: container.querySelector("#chfIssuedSer").value,
-      damagedQty: container.querySelector("#chfDmgQty").value,
-      damagedSerials: container.querySelector("#chfDmgSer").value
+  async function autoSyncFromMemoAndBatches() {
+    if (!cache.memoShifts.length) return setErr("Memo_State_Store mein koi shift record nahi mila.");
+    setErr("");
+    const recByShift = {};
+    let totalRec = 0;
+    cache.batches.forEach(({ row }) => {
+      const key = `${normDateISO(row.date)} / ${normShift(row.shift)}`;
+      recByShift[key] = (recByShift[key] || 0) + (Number(row.qty) || 0);
+      totalRec += Number(row.qty) || 0;
     });
-    await refresh();
-    setOk(res.msg);
-  });
 
-  container.querySelector("#ctrSaveBtn").addEventListener("click", async () => {
-    const res = await saveCentreBookRow(username, {
-      id: container.querySelector("#ctrId").value,
-      session: container.querySelector("#ctrSession").value,
-      folioNo: container.querySelector("#ctrFolio").value,
-      date: container.querySelector("#ctrDate").value,
-      shift: container.querySelector("#ctrShift").value,
-      openingStock: container.querySelector("#ctrOpen").value,
-      received: container.querySelector("#ctrRec").value,
-      chiefRef: container.querySelector("#ctrRef").value,
-      appeared: container.querySelector("#ctrApp").value,
-      consumed: container.querySelector("#ctrCons").value,
-      serialRange: container.querySelector("#ctrRange").value,
-      damagedQty: container.querySelector("#ctrDmg").value,
-      returnedQty: container.querySelector("#ctrRet").value
+    const firstRow = cache.centre[0]?.row;
+    let runningOpen = firstRow ? (Number(firstRow["Opening Stock"] ?? 0) || 0) : 0;
+    const bookRegPayload = {};
+    const answerBooksPayload = {};
+    let totalCons = 0, totalDmg = 0;
+
+    cache.memoShifts.forEach((sm, idx) => {
+      const label = `${sm.date} / ${sm.shift}`;
+      const recQty = recByShift[label] || 0;
+      const totalStock = runningOpen + recQty;
+      const cons = sm.consumed || 0;
+      const bal = totalStock - cons;
+      totalCons += cons;
+      const k = `bookRegister_${idx + 1}`;
+      bookRegPayload[k] = {
+        Username: userRaw,
+        Session: container.querySelector("#ctrSession").value || "Dec 2026",
+        Institution: collegeTitle,
+        "Centre No": centreCode,
+        "Folio No": container.querySelector("#ctrFolio").value || "01",
+        "Date_Session_Entry": label,
+        "Opening Stock": runningOpen,
+        Received: recQty,
+        "Chief Folio_Entry": recQty > 0 ? `+${recQty}` : "",
+        "Total Stock": totalStock,
+        Appeared: sm.appeared || 0,
+        Consumed: cons,
+        "Sr No Range": "",
+        "Damaged Qty & Serials": 0,
+        "Closing Balance": bal,
+        "Returned Qty & Serials": sm.extraRolls.length ? `Extra: ${sm.extraRolls.join(", ")}` : "",
+        "Updated At": nowStamp()
+      };
+      answerBooksPayload[`answerBooks_${idx + 1}`] = {
+        Username: userRaw,
+        "Exam Date": sm.date,
+        Shift: sm.shift,
+        "Present Students (Base Sheets)": sm.appeared || 0,
+        "Extra Sheets (UMC 2nd)": sm.extra || 0,
+        "Total Sheets Consumed": cons,
+        "Extra Sheet Roll Nos": sm.extraRolls.join(", "),
+        "Updated At": nowStamp()
+      };
+      runningOpen = bal;
     });
-    await refresh();
-    setOk(res.msg);
-  });
 
-  container.querySelector("#ecSaveBtn").addEventListener("click", async () => {
-    const res = await saveEc2mSummaryRow(username, {
-      id: container.querySelector("#ecId").value,
-      session: container.querySelector("#ecSession").value,
-      station: container.querySelector("#ecStation").value,
-      building: container.querySelector("#ecBuilding").value,
-      stock36: container.querySelector("#ecS36").value,
-      rec36: container.querySelector("#ecR36").value,
-      cons36: container.querySelector("#ecC36").value,
-      dmg36: container.querySelector("#ecD36").value,
-      remarks: container.querySelector("#ecRemarks").value
-    });
-    await refresh();
-    setOk(res.msg);
-  });
+    const baseOpen = cache.centre.length ? (Number(cache.centre[0].row["Opening Stock"] ?? 0) || 0) : 0;
+    const ecPayload = {
+      ec2m_1: {
+        Username: userRaw,
+        "Centre No": centreCode,
+        Station: container.querySelector("#ecStation").value || "Sampla (Rohtak)",
+        Building: container.querySelector("#ecBuilding").value || collegeTitle,
+        Session: container.querySelector("#ecSession").value || "Dec 2026",
+        Stock_36: baseOpen,
+        Rec_36: totalRec,
+        Cons_36: totalCons,
+        Trans_36: 0,
+        Dmg_36: totalDmg,
+        Bal_36: (baseOpen + totalRec) - totalCons - totalDmg,
+        Stock_40: 0, Rec_40: 0, Cons_40: 0, Trans_40: 0, Dmg_40: 0, Bal_40: 0,
+        Stock_Sup: 0, Rec_Sup: 0, Cons_Sup: 0, Trans_Sup: 0, Dmg_Sup: 0, Bal_Sup: 0,
+        Remarks: `Auto-synced from Memo (${cache.memoShifts.length} shifts) & Batches (${cache.batches.length})`,
+        "Updated At": nowStamp()
+      }
+    };
 
-  container.querySelector("#abrSyncBtn").addEventListener("click", async () => {
-    const open36 = prompt("Opening Stock (36-page) for Auto-Sync:", "0");
-    if (open36 === null) return;
-    const startSer = prompt("Start Serial No. (optional):", "0");
-    const res = await autoSyncAnswerBooksFromMemo({
-      username,
-      openingStock36: Number(open36) || 0,
-      startSerialNo: Number(startSer) || 0,
-      sessionTitle: container.querySelector("#ctrSession").value || "Dec 2026",
-      folioNo: container.querySelector("#ctrFolio").value || "01",
-      chiefRef: container.querySelector("#ctrRef").value || ""
-    });
-    if (!res.success) return setErr(res.msg);
-    await refresh();
-    setOk(`Synced ${res.shiftsSynced} shifts | Consumed: ${res.totalConsumed} | Closing: ${res.finalClosing}`);
-  });
+    await Promise.all([
+      set(ref(rtdb, paths.centre), bookRegPayload),
+      set(ref(rtdb, paths.answerBooks), answerBooksPayload),
+      set(ref(rtdb, paths.ec2m), ecPayload)
+    ]);
 
-  container.querySelector("#abrPrintBtn").addEventListener("click", () => {
-    const boxId = activeTab === "chief" ? "#abrChiefBox" : activeTab === "ec2m" ? "#abrEc2mBox" : "#abrCentreBox";
-    const html = container.querySelector(boxId)?.innerHTML || "";
+    await loadAll();
+    setOk(`Auto-Sync complete: ${cache.memoShifts.length} shifts synced from Memo (Total Consumed: ${totalCons}).`);
+  }
+
+  function printSheet(title, innerHtml, landscape = true) {
     const w = window.open("", "_blank");
-    w.document.write(`<!DOCTYPE html><html><head><title>Register</title><style>@page{size:A4 landscape;margin:8mm;}body{font-family:"Times New Roman",serif;color:#000;}table{width:100%;border-collapse:collapse;font-size:11px;text-align:center;}th,td{border:1.5px solid #000;padding:4px;}</style></head><body>${html}<script>setTimeout(()=>window.print(),300)<\/script></body></html>`);
+    w.document.write(`<!DOCTYPE html><html><head><title>${esc(title)}</title><style>
+      @page{size:A4 ${landscape ? "landscape" : "portrait"};margin:8mm;}
+      body{font-family:"Times New Roman",serif;color:#000;}
+      table{width:100%;border-collapse:collapse;font-size:11px;text-align:center;}
+      th,td{border:1px solid #000;padding:4px 5px;}
+      button{display:none;}
+    </style></head><body>${innerHtml}<script>setTimeout(()=>window.print(),300)<\/script></body></html>`);
     w.document.close();
+  }
+
+  function exportExcel() {
+    if (typeof window.XLSX === "undefined") return setErr("XLSX library load nahi hui.");
+    const wb = window.XLSX.utils.book_new();
+    const memoAoa = [["Date", "Shift", "Appeared (P)", "Absent (A)", "UMC", "Extra Sheets", "Consumed", "Extra Rolls"]];
+    cache.memoShifts.forEach((s) => memoAoa.push([s.date, s.shift, s.appeared, s.absent, s.umc, s.extra, s.consumed, s.extraRolls.join(", ")]));
+    window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(memoAoa), "Memo_Shift_Totals");
+
+    const ctrAoa = [["Date_Session_Entry", "Opening", "Received", "Appeared", "Consumed", "Closing"]];
+    cache.centre.forEach(({ row }) => ctrAoa.push([row.Date_Session_Entry || "", row["Opening Stock"] || 0, row.Received || 0, row.Appeared || 0, row.Consumed || 0, row["Closing Balance"] || 0]));
+    window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(ctrAoa), "Centre_Register");
+
+    window.XLSX.writeFile(wb, `Answer_Book_Register_${centreCode}.xlsx`);
+  }
+
+  // Events
+  container.querySelectorAll("[data-abr-tab]").forEach((btn) => btn.addEventListener("click", () => setActiveTab(btn.dataset.abrTab)));
+  container.querySelector("#abrRefreshBtn").addEventListener("click", () => loadAll().catch((e) => setErr(e.message)));
+  container.querySelector("#abrSyncMemoBtn").addEventListener("click", () => autoSyncFromMemoAndBatches().catch((e) => setErr(e.message)));
+  container.querySelector("#abrExcelBtn").addEventListener("click", exportExcel);
+  container.querySelector("#abrToggleBatchBtn").addEventListener("click", () => container.querySelector("#abrBatchBox").classList.toggle("hidden"));
+
+  container.querySelector("#ctrFromMemoBtn").addEventListener("click", pullSelectedMemoShiftIntoCentre);
+  container.querySelector("#ctrCarryBtn").addEventListener("click", carryForwardOpening);
+  container.querySelector("#ecAutoBtn").addEventListener("click", autoFillEc2m);
+
+  container.querySelector("#chfPrintBtn").addEventListener("click", () => printSheet("Chief Register", container.querySelector("#abrChiefSheet").innerHTML, true));
+  container.querySelector("#ctrPrintBtn").addEventListener("click", () => printSheet("Centre Register", container.querySelector("#abrCentreSheet").innerHTML, true));
+  container.querySelector("#ecPrintBtn").addEventListener("click", () => printSheet("Ec-2(m)", container.querySelector("#abrEc2mSheet").innerHTML, false));
+
+  // Batch CRUD
+  container.querySelector("#batchSaveBtn").addEventListener("click", async () => {
+    const dt = normDateISO(container.querySelector("#batchDate").value);
+    const qty = Number(container.querySelector("#batchQty").value) || 0;
+    if (!dt || qty <= 0) return setErr("Valid Date aur Qty (>0) dalein.");
+    const editKey = container.querySelector("#batchEditKey").value;
+    const key = editKey || nextKey(cache.rawBatches, "batch");
+    await set(ref(rtdb, `${paths.batches}/${key}`), {
+      Username: userRaw,
+      date: dt,
+      shift: normShift(container.querySelector("#batchShift").value),
+      qty,
+      challanRef: container.querySelector("#batchRef").value.trim(),
+      serialRange: container.querySelector("#batchSerial").value.trim(),
+      updatedAt: nowStamp()
+    });
+    container.querySelector("#batchEditKey").value = "";
+    container.querySelector("#batchModeBadge").textContent = "New Batch";
+    await loadAll();
+    setOk("Receipt batch saved.");
+  });
+  container.querySelector("#batchCancelBtn").addEventListener("click", () => {
+    container.querySelector("#batchEditKey").value = "";
+    container.querySelector("#batchModeBadge").textContent = "New Batch";
   });
 
-  refresh();
+  // Chief CRUD
+  container.querySelector("#chfSaveBtn").addEventListener("click", async () => {
+    const editKey = container.querySelector("#chfEditKey").value;
+    const key = editKey || nextKey(cache.rawChief, "chiefRegister");
+    await set(ref(rtdb, `${paths.chief}/${key}`), {
+      Username: userRaw,
+      Session: container.querySelector("#chfSession").value.trim(),
+      "Folio No": container.querySelector("#chfFolio").value.trim(),
+      "Date/Entry No": container.querySelector("#chfEntry").value.trim(),
+      "Opening (A)": Number(container.querySelector("#chfOpenA").value) || 0,
+      "Received (B)": Number(container.querySelector("#chfRecB").value) || 0,
+      "Challan/Ref": container.querySelector("#chfRef").value.trim(),
+      "Centre No": container.querySelector("#chfCentre").value.trim() || centreCode,
+      "Issued Qty": Number(container.querySelector("#chfIssued").value) || 0,
+      "Issued Serial Nos": container.querySelector("#chfIssuedSer").value.trim(),
+      "Damaged Qty": Number(container.querySelector("#chfDmgQty").value) || 0,
+      "Damaged Serials": container.querySelector("#chfDmgSer").value.trim(),
+      "Updated At": nowStamp()
+    });
+    container.querySelector("#chfEditKey").value = "";
+    container.querySelector("#chfModeBadge").textContent = "New Entry";
+    await loadAll();
+    setOk("Chief register saved.");
+  });
+  container.querySelector("#chfCancelBtn").addEventListener("click", () => {
+    container.querySelector("#chfEditKey").value = "";
+    container.querySelector("#chfModeBadge").textContent = "New Entry";
+  });
+
+  // Centre CRUD
+  container.querySelector("#ctrSaveBtn").addEventListener("click", async () => {
+    const dt = normDateISO(container.querySelector("#ctrDate").value);
+    const sh = normShift(container.querySelector("#ctrShift").value);
+    if (!dt) return setErr("Date select karein.");
+    const openS = Number(container.querySelector("#ctrOpen").value) || 0;
+    const recS = Number(container.querySelector("#ctrRec").value) || 0;
+    const appS = Number(container.querySelector("#ctrApp").value) || 0;
+    const consS = Number(container.querySelector("#ctrCons").value) || 0;
+    const dmgQty = Number(container.querySelector("#ctrDmgQty").value) || 0;
+    const retQty = Number(container.querySelector("#ctrRetQty").value) || 0;
+    const balS = (openS + recS) - consS - dmgQty - retQty;
+    const editKey = container.querySelector("#ctrEditKey").value;
+    const key = editKey || nextKey(cache.rawCentre, "bookRegister");
+
+    await set(ref(rtdb, `${paths.centre}/${key}`), {
+      Username: userRaw,
+      Session: container.querySelector("#ctrSession").value.trim(),
+      Institution: collegeTitle,
+      "Centre No": centreCode,
+      "Folio No": container.querySelector("#ctrFolio").value.trim(),
+      "Date_Session_Entry": `${dt} / ${sh}`,
+      "Opening Stock": openS,
+      Received: recS,
+      "Chief Folio_Entry": container.querySelector("#ctrChiefRef").value.trim(),
+      "Total Stock": openS + recS,
+      Appeared: appS,
+      Consumed: consS,
+      "Sr No Range": container.querySelector("#ctrRange").value.trim(),
+      "Damaged Qty & Serials": dmgQty ? `${dmgQty} ${container.querySelector("#ctrDmgSer").value.trim()}`.trim() : 0,
+      "Closing Balance": balS,
+      "Returned Qty & Serials": retQty ? `${retQty} ${container.querySelector("#ctrRetSer").value.trim()}`.trim() : container.querySelector("#ctrRetSer").value.trim(),
+      "Updated At": nowStamp()
+    });
+    container.querySelector("#ctrEditKey").value = "";
+    container.querySelector("#ctrModeBadge").textContent = "New Entry";
+    await loadAll();
+    setOk("Centre register saved.");
+  });
+  container.querySelector("#ctrCancelBtn").addEventListener("click", () => {
+    container.querySelector("#ctrEditKey").value = "";
+    container.querySelector("#ctrModeBadge").textContent = "New Entry";
+  });
+
+  // Ec-2(m) CRUD
+  container.querySelector("#ecSaveBtn").addEventListener("click", async () => {
+    const s36 = Number(container.querySelector("#ecS36").value) || 0;
+    const r36 = Number(container.querySelector("#ecR36").value) || 0;
+    const c36 = Number(container.querySelector("#ecC36").value) || 0;
+    const t36 = Number(container.querySelector("#ecT36").value) || 0;
+    const d36 = Number(container.querySelector("#ecD36").value) || 0;
+    const b36 = (s36 + r36) - c36 - t36 - d36;
+    const s40 = Number(container.querySelector("#ecS40").value) || 0;
+    const r40 = Number(container.querySelector("#ecR40").value) || 0;
+    const c40 = Number(container.querySelector("#ecC40").value) || 0;
+    const sSup = Number(container.querySelector("#ecSSup").value) || 0;
+    const rSup = Number(container.querySelector("#ecRSup").value) || 0;
+    const cSup = Number(container.querySelector("#ecCSup").value) || 0;
+    const editKey = container.querySelector("#ecEditKey").value;
+    const key = editKey || nextKey(cache.rawEc2m, "ec2m");
+
+    await set(ref(rtdb, `${paths.ec2m}/${key}`), {
+      Username: userRaw,
+      "Centre No": centreCode,
+      Station: container.querySelector("#ecStation").value.trim(),
+      Building: container.querySelector("#ecBuilding").value.trim(),
+      Session: container.querySelector("#ecSession").value.trim(),
+      Stock_36: s36, Rec_36: r36, Cons_36: c36, Trans_36: t36, Dmg_36: d36, Bal_36: b36,
+      Stock_40: s40, Rec_40: r40, Cons_40: c40, Trans_40: 0, Dmg_40: 0, Bal_40: (s40 + r40) - c40,
+      Stock_Sup: sSup, Rec_Sup: rSup, Cons_Sup: cSup, Trans_Sup: 0, Dmg_Sup: 0, Bal_Sup: (sSup + rSup) - cSup,
+      Remarks: container.querySelector("#ecRemarks").value.trim(),
+      "Updated At": nowStamp()
+    });
+    container.querySelector("#ecEditKey").value = "";
+    container.querySelector("#ecModeBadge").textContent = "New Entry";
+    await loadAll();
+    setOk("Ec-2(m) saved.");
+  });
+  container.querySelector("#ecCancelBtn").addEventListener("click", () => {
+    container.querySelector("#ecEditKey").value = "";
+    container.querySelector("#ecModeBadge").textContent = "New Entry";
+  });
+
+  // Table Edit/Delete delegation
+  container.addEventListener("click", async (e) => {
+    const t = e.target;
+    if (t.dataset.batchEdit) {
+      const r = cache.rawBatches[t.dataset.batchEdit];
+      if (!r) return;
+      container.querySelector("#batchEditKey").value = t.dataset.batchEdit;
+      container.querySelector("#batchDate").value = normDateISO(r.date);
+      container.querySelector("#batchShift").value = normShift(r.shift);
+      container.querySelector("#batchQty").value = r.qty || 0;
+      container.querySelector("#batchRef").value = r.challanRef || "";
+      container.querySelector("#batchSerial").value = r.serialRange || "";
+      container.querySelector("#batchModeBadge").textContent = `Editing ${t.dataset.batchEdit}`;
+    } else if (t.dataset.batchDel) {
+      await remove(ref(rtdb, `${paths.batches}/${t.dataset.batchDel}`));
+      await loadAll();
+    } else if (t.dataset.chfEdit) {
+      const r = cache.rawChief[t.dataset.chfEdit];
+      if (!r) return;
+      setActiveTab("chief");
+      container.querySelector("#chfEditKey").value = t.dataset.chfEdit;
+      container.querySelector("#chfSession").value = r.Session || "";
+      container.querySelector("#chfFolio").value = r["Folio No"] || "";
+      container.querySelector("#chfEntry").value = r["Date/Entry No"] || "";
+      container.querySelector("#chfOpenA").value = r["Opening (A)"] || 0;
+      container.querySelector("#chfRecB").value = r["Received (B)"] || 0;
+      container.querySelector("#chfRef").value = r["Challan/Ref"] || "";
+      container.querySelector("#chfCentre").value = r["Centre No"] || centreCode;
+      container.querySelector("#chfIssued").value = r["Issued Qty"] || 0;
+      container.querySelector("#chfIssuedSer").value = r["Issued Serial Nos"] || "";
+      container.querySelector("#chfDmgQty").value = r["Damaged Qty"] || 0;
+      container.querySelector("#chfDmgSer").value = r["Damaged Serials"] || "";
+      container.querySelector("#chfModeBadge").textContent = `Editing ${t.dataset.chfEdit}`;
+    } else if (t.dataset.chfDel) {
+      await remove(ref(rtdb, `${paths.chief}/${t.dataset.chfDel}`));
+      await loadAll();
+    } else if (t.dataset.ctrEdit) {
+      const r = cache.rawCentre[t.dataset.ctrEdit];
+      if (!r) return;
+      setActiveTab("centre");
+      const parts = String(r.Date_Session_Entry || "").split("/");
+      container.querySelector("#ctrEditKey").value = t.dataset.ctrEdit;
+      container.querySelector("#ctrDate").value = normDateISO(parts[0] || "");
+      container.querySelector("#ctrShift").value = normShift(parts[1] || "Morning");
+      container.querySelector("#ctrSession").value = r.Session || "";
+      container.querySelector("#ctrFolio").value = r["Folio No"] || "";
+      container.querySelector("#ctrOpen").value = r["Opening Stock"] || 0;
+      container.querySelector("#ctrRec").value = r.Received || 0;
+      container.querySelector("#ctrChiefRef").value = r["Chief Folio_Entry"] || "";
+      container.querySelector("#ctrApp").value = r.Appeared || 0;
+      container.querySelector("#ctrCons").value = r.Consumed || 0;
+      container.querySelector("#ctrRange").value = r["Sr No Range"] || "";
+      container.querySelector("#ctrDmgQty").value = parseNumericFromText(r["Damaged Qty & Serials"] || 0);
+      container.querySelector("#ctrRetSer").value = r["Returned Qty & Serials"] || "";
+      container.querySelector("#ctrModeBadge").textContent = `Editing ${t.dataset.ctrEdit}`;
+    } else if (t.dataset.ctrDel) {
+      await remove(ref(rtdb, `${paths.centre}/${t.dataset.ctrDel}`));
+      await loadAll();
+    } else if (t.dataset.ecEdit) {
+      const r = cache.rawEc2m[t.dataset.ecEdit];
+      if (!r) return;
+      setActiveTab("ec2m");
+      container.querySelector("#ecEditKey").value = t.dataset.ecEdit;
+      container.querySelector("#ecStation").value = r.Station || "";
+      container.querySelector("#ecBuilding").value = r.Building || "";
+      container.querySelector("#ecSession").value = r.Session || "";
+      container.querySelector("#ecS36").value = r.Stock_36 || 0;
+      container.querySelector("#ecR36").value = r.Rec_36 || 0;
+      container.querySelector("#ecC36").value = r.Cons_36 || 0;
+      container.querySelector("#ecT36").value = r.Trans_36 || 0;
+      container.querySelector("#ecD36").value = r.Dmg_36 || 0;
+      container.querySelector("#ecS40").value = r.Stock_40 || 0;
+      container.querySelector("#ecR40").value = r.Rec_40 || 0;
+      container.querySelector("#ecC40").value = r.Cons_40 || 0;
+      container.querySelector("#ecSSup").value = r.Stock_Sup || 0;
+      container.querySelector("#ecRSup").value = r.Rec_Sup || 0;
+      container.querySelector("#ecCSup").value = r.Cons_Sup || 0;
+      container.querySelector("#ecRemarks").value = r.Remarks || "";
+      container.querySelector("#ecModeBadge").textContent = `Editing ${t.dataset.ecEdit}`;
+    } else if (t.dataset.ecDel) {
+      await remove(ref(rtdb, `${paths.ec2m}/${t.dataset.ecDel}`));
+      await loadAll();
+    }
+  });
+
+  setActiveTab("centre");
+  loadAll().catch((e) => setErr(e.message));
   return () => {};
 }
+
+export const mountBookRegister = mountBookRegisterModule;
+export const mountBookRegModule = mountBookRegisterModule;
+export const mountBookRegisterUI = mountBookRegisterModule;
+export default mountBookRegisterModule;
