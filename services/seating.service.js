@@ -40,7 +40,7 @@ function parseStudentLookup(rawStudents, targetUser) {
     const code = cleanCode(st.code ?? st.paperCode ?? st["Paper Code"] ?? st.paper_code ?? "");
     const name = String(st.name ?? st.studentName ?? st["Student Name"] ?? "").trim();
     const course = String(st.course ?? st.Course ?? "").trim();
-    const sem = String(st.sem ?? st.semester ?? st.Semester ?? "").trim();
+    const sem = String(st.sem ?? st.semester ?? st.Semester ?? "").trim().replace(/^sem[-\s]*/i, "");
     const subject = String(st.subject ?? st.subjectName ?? st["Subject Name"] ?? "").trim();
     const type = String(st.type ?? st.Type ?? "Regular").trim();
 
@@ -60,21 +60,23 @@ export async function loadExamDayStudents(dateStr, shiftStr, usernameFilter = ""
   const targetUser = usernameFilter || getMyUsername();
   const code = await getMyCentreCode();
 
-  const [schedSnap, studSnap] = await Promise.all([
+  const [schedSnap, legacySchedSnap, studSnap] = await Promise.all([
     get(ref(rtdb, `centers/${code}/schedule`)).catch(() => null),
+    get(ref(rtdb, `centers/${code}/examSchedule`)).catch(() => null),
     get(ref(rtdb, `centers/${code}/students`)).catch(() => null)
   ]);
 
-  const rawSched = schedSnap?.exists() ? schedSnap.val() : {};
-  const rawStud = studSnap?.exists() ? studSnap.val() : {};
+  const schedEntries = [];
+  if (legacySchedSnap?.exists()) {
+    const v = legacySchedSnap.val();
+    schedEntries.push(...(Array.isArray(v) ? v : Object.values(v || {})));
+  }
+  if (schedSnap?.exists()) {
+    const v = schedSnap.val();
+    schedEntries.push(...(Array.isArray(v) ? v : Object.values(v || {})));
+  }
 
   const activeCodes = new Set();
-  const schedEntries = Array.isArray(rawSched)
-    ? rawSched
-    : rawSched && typeof rawSched === "object"
-      ? Object.values(rawSched)
-      : [];
-
   schedEntries.forEach((item) => {
     if (!item || typeof item !== "object") return;
     const rUser = item.username ?? item.Username ?? "";
@@ -87,6 +89,7 @@ export async function loadExamDayStudents(dateStr, shiftStr, usernameFilter = ""
     }
   });
 
+  const rawStud = studSnap?.exists() ? studSnap.val() : {};
   const { byRollCode, byCode, list } = parseStudentLookup(rawStud, targetUser);
 
   if (activeCodes.size === 0) {
@@ -130,7 +133,7 @@ export function normalizeSeatingRecord(rec, lookup = null) {
     row: String(rec.row ?? rec.RowNo ?? 1).trim(),
     bench: String(rec.bench ?? rec.BenchNo ?? 1).trim(),
     course: String(rec.course ?? rec.Course ?? meta.course ?? "").trim(),
-    sem: String(rec.sem ?? rec.semester ?? rec.Semester ?? meta.sem ?? "").trim(),
+    sem: String(rec.sem ?? rec.semester ?? rec.Semester ?? meta.sem ?? "").trim().replace(/^sem[-\s]*/i, ""),
     subject: String(rec.subject ?? rec.Subject ?? meta.subject ?? "").trim()
   };
 }
@@ -142,8 +145,8 @@ export async function loadSavedSeatingState(dateStr, shiftStr, usernameFilter = 
   const fk = makeFrameKey(targetDate, targetShift);
   const code = await getMyCentreCode();
 
-  const [planSnap, legacySnap1, legacySnap2] = await Promise.all([
-    get(ref(rtdb, `centers/${code}/seatingPlans/${fk}`)).catch(() => null),
+  const [allPlansSnap, legacySnap1, legacySnap2] = await Promise.all([
+    get(ref(rtdb, `centers/${code}/seatingPlans`)).catch(() => null),
     get(ref(rtdb, `centers/${code}/Seating_State_Store`)).catch(() => null),
     get(ref(rtdb, `centers/${code}/seating_state_store`)).catch(() => null)
   ]);
@@ -151,27 +154,58 @@ export async function loadSavedSeatingState(dateStr, shiftStr, usernameFilter = 
   let roomCopiesMap = {};
   const records = [];
   const seen = new Set();
+  let source = "None";
 
-  if (planSnap?.exists()) {
-    const val = planSnap.val();
-    if (val?.roomCopiesMap && typeof val.roomCopiesMap === "object") {
-      roomCopiesMap = { ...val.roomCopiesMap };
+  const addRecord = (norm) => {
+    if (!norm) return;
+    const key = `${norm.room}_${norm.row}_${norm.bench}_${norm.roll}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    records.push(norm);
+  };
+
+  // 1. Check structured seatingPlans/{fk} AND flat seatingPlans rows
+  if (allPlansSnap?.exists()) {
+    const allPlans = allPlansSnap.val() || {};
+    const fkLower = fk.toLowerCase();
+    const matchedEntry = Object.entries(allPlans).find(([k]) => k.toLowerCase() === fkLower)?.[1];
+
+    if (matchedEntry && typeof matchedEntry === "object" && matchedEntry.records) {
+      if (matchedEntry.roomCopiesMap && typeof matchedEntry.roomCopiesMap === "object") {
+        roomCopiesMap = { ...matchedEntry.roomCopiesMap };
+      }
+      const rawRecs = Array.isArray(matchedEntry.records)
+        ? matchedEntry.records
+        : Object.values(matchedEntry.records || {});
+      rawRecs.forEach((r) => addRecord(normalizeSeatingRecord(r, lookup)));
+      if (records.length) source = "seatingPlans";
     }
-    const rawRecs = Array.isArray(val?.records)
-      ? val.records
-      : val?.records && typeof val.records === "object"
-        ? Object.values(val.records)
-        : [];
-    rawRecs.forEach((r) => {
-      const norm = normalizeSeatingRecord(r, lookup);
-      if (!norm) return;
-      const key = `${norm.room}_${norm.row}_${norm.bench}_${norm.roll}`;
-      if (seen.has(key)) return;
-      seen.add(key);
-      records.push(norm);
-    });
+
+    // Fallback: flat seatingPlans rows exported directly from Excel/GAS
+    if (records.length === 0) {
+      const allFlat = [];
+      const userFlat = [];
+      Object.values(allPlans).forEach((node) => {
+        if (!node || typeof node !== "object") return;
+        const hasSeat = (node.RollNumber ?? node.roll) !== undefined && (node.RoomNo ?? node.room) !== undefined;
+        if (!hasSeat) return;
+        const rDate = normDateISO(node.Date ?? node.date ?? "");
+        const rShift = normShift(node.Shift ?? node.shift ?? "Morning");
+        if (rDate === targetDate && rShift === targetShift) {
+          const norm = normalizeSeatingRecord(node, lookup);
+          if (norm) {
+            allFlat.push(norm);
+            if (userMatches(node.Username ?? node.username ?? "", targetUser)) userFlat.push(norm);
+          }
+        }
+      });
+      const chosen = userFlat.length ? userFlat : allFlat;
+      chosen.forEach(addRecord);
+      if (records.length) source = "seatingPlans";
+    }
   }
 
+  // 2. Fallback: legacy Seating_State_Store
   if (records.length === 0) {
     const legacyRaw = legacySnap1?.exists() ? legacySnap1.val() : (legacySnap2?.exists() ? legacySnap2.val() : null);
     const allRows = [];
@@ -198,19 +232,11 @@ export async function loadSavedSeatingState(dateStr, shiftStr, usernameFilter = 
 
     walk(legacyRaw);
     const chosen = userRows.length ? userRows : allRows;
-    chosen.forEach((norm) => {
-      const key = `${norm.room}_${norm.row}_${norm.bench}_${norm.roll}`;
-      if (seen.has(key)) return;
-      seen.add(key);
-      records.push(norm);
-    });
+    chosen.forEach(addRecord);
+    if (records.length) source = "Seating_State_Store";
   }
 
-  return {
-    records,
-    roomCopiesMap,
-    source: records.length ? (planSnap?.exists() ? "seatingPlans" : "Seating_State_Store") : "None"
-  };
+  return { records, roomCopiesMap, source };
 }
 
 export async function saveSeatingPlanToRTDB({ date, shift, username, records, roomCopiesMap }) {
@@ -233,7 +259,6 @@ export async function saveSeatingPlanToRTDB({ date, shift, username, records, ro
     updatedAt: new Date().toISOString()
   });
 
-  // Mirror flat Seating_State_Store rows for this frame so legacy/Excel exports stay in sync
   const legacyRows = {};
   cleanRecords.forEach((r, idx) => {
     const key = `${targetDate}_${targetShift.toLowerCase()}_${idx}`;
