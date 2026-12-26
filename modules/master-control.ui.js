@@ -35,11 +35,11 @@ function cleanCourseOnly(course) {
   return String(course || "").replace(/\s*sem[-\s]*\d+\s*$/i, "").trim();
 }
 
-function formatSemOnly(semester, courseFallback = "") {
+function extractSemNum(semester, courseFallback = "") {
   const raw = String(semester || "").trim().replace(/^sem[-\s]*/i, "");
-  if (raw) return `Sem-${raw}`;
+  if (raw) return raw;
   const m = String(courseFallback || "").match(/sem[-\s]*(\d+)/i);
-  return m ? `Sem-${m[1]}` : "-";
+  return m ? m[1] : "";
 }
 
 const DESIGNATIONS = [
@@ -214,12 +214,12 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
         if (!map[code]) {
           map[code] = {
             className: cleanCourseOnly(r.course || ""),
-            semester: r.semester || "",
+            semester: extractSemNum(r.semester, r.course),
             subject: r.subjectName || ""
           };
         } else {
           if (!map[code].className && r.course) map[code].className = cleanCourseOnly(r.course);
-          if (!map[code].semester && r.semester) map[code].semester = r.semester;
+          if (!map[code].semester && r.semester) map[code].semester = extractSemNum(r.semester, r.course);
           if (!map[code].subject && r.subjectName) map[code].subject = r.subjectName;
         }
       });
@@ -399,7 +399,7 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     const meta = qpidMetaMap[normalizeQpid(schCodeEl.value)];
     if (meta) {
       if (!schClassEl.value.trim()) schClassEl.value = meta.className || "";
-      if (!schSemEl.value.trim()) schSemEl.value = formatSemOnly(meta.semester, meta.className);
+      if (!schSemEl.value.trim()) schSemEl.value = meta.semester || "";
       if (!schSubEl.value.trim()) schSubEl.value = meta.subject || "";
     }
   });
@@ -416,7 +416,7 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
         const rawCls = s.Class || s.className || s.Course || s.course || stMeta.className || "";
         const semRaw = s.Semester || s.semester || s.Sem || s.sem || stMeta.semester || "";
         const cls = cleanCourseOnly(rawCls) || "-";
-        const sem = formatSemOnly(semRaw, rawCls);
+        const sem = extractSemNum(semRaw, rawCls) || "-";
         const sub = s.Subject || s.subject || s["Subject Name"] || stMeta.subject || "-";
         return `<tr><td><b>${esc(qpid)}</b></td><td>${esc(fmtDate(dt))}</td><td>${esc(s.Shift ?? s.shift ?? "")}</td><td>${esc(cls)}</td><td>${esc(sem)}</td><td>${esc(sub)}</td><td><button type="button" class="ghost" data-esch="${esc(s.id)}">Edit</button> <button type="button" class="ghost" data-dsch="${esc(s.id)}">Del</button></td></tr>`;
       }).join("")
@@ -434,7 +434,7 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
       container.querySelector("#mcSchDate").value = dt || activeDate;
       container.querySelector("#mcSchShift").value = normShift(s.Shift ?? s.shift ?? "Morning");
       schClassEl.value = cleanCourseOnly(rawCls);
-      schSemEl.value = formatSemOnly(semRaw, rawCls).replace(/^-$|^Sem-$/i, "");
+      schSemEl.value = extractSemNum(semRaw, rawCls);
       schSubEl.value = s.Subject || s.subject || s["Subject Name"] || stMeta.subject || "";
     }));
     el.querySelectorAll("[data-dsch]").forEach((btn) => btn.addEventListener("click", async () => {
@@ -450,7 +450,7 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     e.preventDefault();
     const qpid = normalizeQpid(schCodeEl.value);
     const stMeta = qpidMetaMap[qpid] || {};
-    const semVal = schSemEl.value.trim().replace(/^sem[-\s]*/i, "") || stMeta.semester || "";
+    const semVal = extractSemNum(schSemEl.value, "") || stMeta.semester || "";
     try {
       await saveScheduleItem({
         id: container.querySelector("#mcSchId").value,
