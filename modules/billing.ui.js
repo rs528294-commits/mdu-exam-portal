@@ -205,8 +205,9 @@ export function mountBillingModule(container, ctx = {}) {
   const prof = window.mduPortal?.getProfile?.() || {};
   const centreCode = String(ctx.centreCode || prof.centreCode || "819").trim();
   const userKey = normUser(ctx.username || prof.username || "pawan");
-  const activeDate = normDateISO(ctx.frame?.date) || new Date().toISOString().slice(0, 10);
-  const activeShift = normShift(ctx.frame?.shift || "Morning");
+  const lockDate = normDateISO(ctx.frame?.date) || new Date().toISOString().slice(0, 10);
+  const lockShift = normShift(ctx.frame?.shift || "Morning");
+  const rangeStorageKey = `mdu_bill_range_${centreCode}_${userKey}`;
 
   let isLocked = false;
   let lastBundle = null;
@@ -293,6 +294,31 @@ export function mountBillingModule(container, ctx = {}) {
     if (m) container.querySelector("#billErr").textContent = "";
   };
 
+  const fromEl = container.querySelector("#billFrom");
+  const toEl = container.querySelector("#billTo");
+
+  function saveRangeLocal() {
+    try {
+      localStorage.setItem(rangeStorageKey, JSON.stringify({
+        fromDate: normDateISO(fromEl.value),
+        toDate: normDateISO(toEl.value)
+      }));
+    } catch (_) {}
+  }
+
+  function restoreRangeLocal() {
+    try {
+      const raw = localStorage.getItem(rangeStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.fromDate) fromEl.value = normDateISO(parsed.fromDate);
+        if (parsed?.toDate) toEl.value = normDateISO(parsed.toDate);
+      }
+    } catch (_) {}
+    if (!fromEl.value) fromEl.value = "2026-12-11";
+    if (!toEl.value) toEl.value = "2026-12-26";
+  }
+
   async function readCentreDutyAndStaff() {
     const [rosterSnap, assignSnap, plansSnap, legacySnap, staffSnap, ansSnap, locksSnap] = await Promise.all([
       get(ref(rtdb, `centers/${centreCode}/dutyRoster`)).catch(() => null),
@@ -305,24 +331,16 @@ export function mountBillingModule(container, ctx = {}) {
     ]);
 
     if (locksSnap?.exists()) {
-      isLocked = extractBillingLock(locksSnap.val(), activeDate, activeShift);
+      isLocked = extractBillingLock(locksSnap.val(), lockDate, lockShift);
       container.querySelector("#billLockBadge").textContent = isLocked ? "Locked" : "Unlocked";
       container.querySelector("#billLockBtn").textContent = isLocked ? "Unlock Module" : "Lock Module";
     }
 
     let records = [];
-    if (rosterSnap?.exists()) {
-      records = flattenDutyRosterNode(rosterSnap.val());
-    }
-    if (!records.length && assignSnap?.exists()) {
-      records = flattenDutyAssignmentsNode(assignSnap.val());
-    }
-    if (!records.length && plansSnap?.exists()) {
-      records = flattenDutyPlansNode(plansSnap.val());
-    }
-    if (!records.length && legacySnap?.exists()) {
-      records = flattenDutyRosterNode(legacySnap.val());
-    }
+    if (rosterSnap?.exists()) records = flattenDutyRosterNode(rosterSnap.val());
+    if (!records.length && assignSnap?.exists()) records = flattenDutyAssignmentsNode(assignSnap.val());
+    if (!records.length && plansSnap?.exists()) records = flattenDutyPlansNode(plansSnap.val());
+    if (!records.length && legacySnap?.exists()) records = flattenDutyRosterNode(legacySnap.val());
 
     const answerStrength = {};
     if (ansSnap?.exists()) {
@@ -375,8 +393,9 @@ export function mountBillingModule(container, ctx = {}) {
   }
 
   async function loadDates() {
-    const fDate = normDateISO(container.querySelector("#billFrom").value);
-    const tDate = normDateISO(container.querySelector("#billTo").value);
+    saveRangeLocal();
+    const fDate = normDateISO(fromEl.value);
+    const tDate = normDateISO(toEl.value);
     if (!fDate || !tDate || fDate > tDate) return setErr("Valid From aur To date select karein.");
 
     const { records, staffList } = await readCentreDutyAndStaff();
@@ -628,12 +647,15 @@ export function mountBillingModule(container, ctx = {}) {
     window.XLSX.writeFile(wb, `MDU_Bills_${bundle.fromDate}_to_${bundle.toDate}.xlsx`);
   }
 
+  fromEl.addEventListener("change", saveRangeLocal);
+  toEl.addEventListener("change", saveRangeLocal);
   container.querySelector("#billLoadDatesBtn").addEventListener("click", loadDates);
 
   container.querySelectorAll(".bill-gen").forEach((btn) => btn.addEventListener("click", async () => {
+    saveRangeLocal();
     const mode = btn.dataset.m;
-    const fDate = normDateISO(container.querySelector("#billFrom").value) || activeDate;
-    const tDate = normDateISO(container.querySelector("#billTo").value) || activeDate;
+    const fDate = normDateISO(fromEl.value) || "2026-12-11";
+    const tDate = normDateISO(toEl.value) || "2026-12-26";
     const { records, staffList, answerStrength } = await readCentreDutyAndStaff();
     const bundle = buildBundle(records, staffList, answerStrength, fDate, tDate);
     if (!bundle) return setErr(`Selected range mein koi duty record nahi mila (Total RTDB duty rows read: ${records.length}).`);
@@ -658,7 +680,7 @@ export function mountBillingModule(container, ctx = {}) {
 
   container.querySelector("#billLockBtn").addEventListener("click", async () => {
     const nextLocked = !isLocked;
-    const fk = `${activeDate}_${activeShift.toLowerCase()}`;
+    const fk = `${lockDate}_${lockShift.toLowerCase()}`;
     await set(ref(rtdb, `centers/${centreCode}/locks/${fk}/billing`), {
       locked: nextLocked,
       updatedBy: userKey,
@@ -670,8 +692,7 @@ export function mountBillingModule(container, ctx = {}) {
     setOk(isLocked ? "Billing locked." : "Billing unlocked.");
   });
 
-  container.querySelector("#billFrom").value = "2026-12-11";
-  container.querySelector("#billTo").value = activeDate;
+  restoreRangeLocal();
   readCentreDutyAndStaff().catch(() => {});
 
   return () => {};
