@@ -234,7 +234,6 @@ export function mountStrengthModule(container, ctx = {}) {
       else studentsByCode[row.code][comboKey].rolls.add(`__anon_${studentsByCode[row.code][comboKey].rolls.size}`);
     });
 
-    // Fallback counts from memoStates if student master has no rows for a code
     const memoCounts = {};
     if (memoSnap?.exists()) {
       Object.entries(memoSnap.val() || {}).forEach(([frameKey, codesMap]) => {
@@ -417,5 +416,10 @@ export function mountStrengthModule(container, ctx = {}) {
 }
 
 export const mountConsolidatedModule = mountStrengthModule;
+export const mountConsolidatedStrength = mountStrengthModule;
 export const mountStrengthBoard = mountStrengthModule;
+export const mountConsolidatedBoard = mountStrengthModule;
+export const mountStrength = mountStrengthModule;
+export const initStrength = mountStrengthModule;
+export const renderStrength = mountStrengthModule;
 export default mountStrengthModule;
