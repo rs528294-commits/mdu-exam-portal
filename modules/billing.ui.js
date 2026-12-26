@@ -349,7 +349,9 @@ export function mountBillingModule(container, ctx = {}) {
       legacySnap,
       staffSnap,
       staffMasterSnap,
+      mastersStaffSnap,
       staffBenSnap,
+      staffBenStoreSnap,
       benSnap,
       userStaffSnap,
       ansSnap,
@@ -361,7 +363,9 @@ export function mountBillingModule(container, ctx = {}) {
       get(ref(rtdb, `centers/${centreCode}/Duty_State_Store`)).catch(() => null),
       get(ref(rtdb, `centers/${centreCode}/staff`)).catch(() => null),
       get(ref(rtdb, `centers/${centreCode}/staffMaster`)).catch(() => null),
+      get(ref(rtdb, `centers/${centreCode}/masters/staff`)).catch(() => null),
       get(ref(rtdb, `centers/${centreCode}/staffBeneficiaries`)).catch(() => null),
+      get(ref(rtdb, `centers/${centreCode}/staffBeneficiaryStore`)).catch(() => null),
       get(ref(rtdb, `centers/${centreCode}/beneficiaries`)).catch(() => null),
       get(ref(rtdb, `users/${userKey}/staff`)).catch(() => null),
       get(ref(rtdb, `centers/${centreCode}/answerBooks`)).catch(() => null),
@@ -402,7 +406,7 @@ export function mountBillingModule(container, ctx = {}) {
       if (lk && !benLoose.has(lk)) benLoose.set(lk, cleanBen);
     };
 
-    [staffSnap, staffMasterSnap, userStaffSnap].forEach((snap) => {
+    const ingestStaffNode = (snap) => {
       if (!snap?.exists()) return;
       const val = snap.val();
       if (Array.isArray(val)) {
@@ -413,23 +417,28 @@ export function mountBillingModule(container, ctx = {}) {
           else if (typeof s === "string") registerBen(k, s);
         });
       }
-    });
+    };
 
-    [staffBenSnap, benSnap].forEach((snap) => {
-      if (!snap?.exists()) return;
-      const val = snap.val();
-      if (Array.isArray(val)) {
-        val.forEach((item) => {
-          if (!item || typeof item !== "object") return;
-          registerBen(item.name ?? item.Name ?? item.staffName, extractBenId(item));
-        });
-      } else if (val && typeof val === "object") {
-        Object.entries(val).forEach(([k, item]) => {
-          if (item && typeof item === "object") registerBen(item.name ?? item.Name ?? item.staffName ?? k, extractBenId(item));
-          else if (typeof item === "string") registerBen(k, item);
-        });
+    [staffSnap, staffMasterSnap, mastersStaffSnap, userStaffSnap, staffBenSnap, staffBenStoreSnap, benSnap].forEach(ingestStaffNode);
+
+    // Fallback: scan localStorage for any cached staff/beneficiary maps saved by the portal
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i) || "";
+        if (!/staff|ben/i.test(key)) continue;
+        const raw = localStorage.getItem(key);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          parsed.forEach((s) => s && typeof s === "object" && registerBen(s.name ?? s.Name ?? s.staffName, extractBenId(s)));
+        } else if (parsed && typeof parsed === "object") {
+          Object.entries(parsed).forEach(([k, v]) => {
+            if (v && typeof v === "object") registerBen(v.name ?? v.Name ?? v.staffName ?? k, extractBenId(v));
+            else if (typeof v === "string") registerBen(k, v);
+          });
+        }
       }
-    });
+    } catch (_) {}
 
     const staffList = Object.values(staffSnap?.exists() ? staffSnap.val() : {})
       .filter((s) => s && (s.name || s.Name))
