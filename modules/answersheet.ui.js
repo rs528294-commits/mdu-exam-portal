@@ -412,12 +412,11 @@ export function mountAnswerSheetModule(container, ctx = {}) {
     let bookShifts = booksRaw ? buildFromAnswerBooks(booksRaw, fDate, tDate, sFilter, userKey, false) : [];
     if (!bookShifts.length && booksRaw) bookShifts = buildFromAnswerBooks(booksRaw, fDate, tDate, sFilter, userKey, true);
 
-    let shifts = mergeShiftsPreferMemo(memoShifts, bookShifts);
+    const shifts = mergeShiftsPreferMemo(memoShifts, bookShifts);
 
-    // Agar selected range mein 0 mila to center ke available dates ka hint dikhayein
-    if (!shifts.length && (memoRaw || booksRaw)) {
-      const allMemo = buildFromMemoStates(memoRaw, "", "", "ALL", userKey, schedMeta, true);
-      const allBooks = buildFromAnswerBooks(booksRaw, "", "", "ALL", userKey, true);
+    if (!shifts.length) {
+      const allMemo = memoRaw ? buildFromMemoStates(memoRaw, "", "", "ALL", userKey, schedMeta, true) : [];
+      const allBooks = booksRaw ? buildFromAnswerBooks(booksRaw, "", "", "ALL", userKey, true) : [];
       const allMerged = mergeShiftsPreferMemo(allMemo, allBooks);
       lastShifts = [];
       updateKpis([]);
@@ -430,11 +429,6 @@ export function mountAnswerSheetModule(container, ctx = {}) {
 
     lastShifts = shifts;
     const { gP, gE, gC, gA, gU } = updateKpis(shifts);
-
-    if (!shifts.length) {
-      areaEl.innerHTML = `<div class="err">Is Date Range aur Shift mein koi saved Memo / Answer Sheet record nahi mila.</div>`;
-      return setErr("Is Date Range aur Shift mein koi saved Memo / Answer Sheet record nahi mila.");
-    }
 
     const dateOrder = [];
     const byDate = {};
@@ -541,7 +535,7 @@ export function mountAnswerSheetModule(container, ctx = {}) {
         aoa.push([fmtDate(sh.date), sh.shift, c.code, c.course, c.subject, c.total, c.present, c.absent, c.umc, c.extra, c.consumed, rolls]);
       });
       const sTot = (sh.present || 0) + (sh.absent || 0);
-      aoa.push([fmtDate(sh.date), `${sh.shift} Total`, "", "", "", sTot, sh.present, sh.absent, sh.umc, sh.extra, sh.consumed, rolls]);
+      aoa.push([fmtDate(sh.date), `${sh.shift} Total`, "", "", "", sTot, sh.present, sh.absent, sh.umc, c.extra, sh.consumed, rolls]);
       gT += sTot; gP += sh.present || 0; gA += sh.absent || 0; gU += sh.umc || 0; gE += sh.extra || 0; gC += sh.consumed || 0;
     });
 
@@ -574,8 +568,18 @@ export function mountAnswerSheetModule(container, ctx = {}) {
 }
 
 export const mountAnswerSheetsModule = mountAnswerSheetModule;
+export const mountAnswersheetsModule = mountAnswerSheetModule;
+export const mountAnswersheetModule = mountAnswerSheetModule;
 export const mountAnswerSheetBoard = mountAnswerSheetModule;
+export const mountAnswersheetBoard = mountAnswerSheetModule;
+export const mountAnswerSheetUI = mountAnswerSheetModule;
+export const mountAnswersheetUI = mountAnswerSheetModule;
+export const mountAnswerSheetStudio = mountAnswerSheetModule;
+export const mountAnswersheetStudio = mountAnswerSheetModule;
 export const mountAnswerSheet = mountAnswerSheetModule;
+export const mountAnswersheet = mountAnswerSheetModule;
 export const initAnswerSheet = mountAnswerSheetModule;
+export const initAnswerSheets = mountAnswerSheetModule;
 export const renderAnswerSheet = mountAnswerSheetModule;
+export const renderAnswerSheets = mountAnswerSheetModule;
 export default mountAnswerSheetModule;
