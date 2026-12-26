@@ -35,6 +35,9 @@ function fmtDate(iso) {
 
 function parseAnyDateISO(raw) {
   if (!raw) return "";
+  if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
+    return raw.toISOString().slice(0, 10);
+  }
   const s = String(raw).trim().slice(0, 10);
   const dmy = s.match(/^(\d{2})[-\/](\d{2})[-\/](\d{4})$/);
   if (dmy) return `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
@@ -44,6 +47,10 @@ function parseAnyDateISO(raw) {
 
 function normRoomCompare(r) {
   return String(r ?? "").toLowerCase().replace(/^room\s*(no\.?:?)?\s*/i, "").trim();
+}
+
+function cleanCode(v) {
+  return String(v ?? "").replace(/\.0$/, "").trim();
 }
 
 function normalizeRecordsArray(rawRecords) {
@@ -56,8 +63,8 @@ function normalizeRecordsArray(rawRecords) {
   return list
     .filter((r) => r && typeof r === "object")
     .map((r) => ({
-      roll: String(r.roll ?? r.RollNumber ?? r.rollNo ?? "").trim(),
-      code: String(r.code ?? r.PaperCode ?? r.paperCode ?? "").replace(/\.0$/, "").trim(),
+      roll: cleanCode(r.roll ?? r.RollNumber ?? r.rollNo ?? ""),
+      code: cleanCode(r.code ?? r.PaperCode ?? r.paperCode ?? ""),
       course: String(r.course ?? r.Course ?? "").trim(),
       sem: String(r.sem ?? r.semester ?? r.Semester ?? "").trim(),
       subject: String(r.subject ?? r.Subject ?? "").trim(),
@@ -71,11 +78,11 @@ function normalizeRecordsArray(rawRecords) {
 function matchesFrameKey(keyStr, targetISO, targetShift) {
   const k = String(keyStr || "").trim().toLowerCase();
   if (!k) return false;
-  const dmySlash = fmtDate(targetISO).replace(/-/g, "/");
   const dmyDash = fmtDate(targetISO);
+  const dmySlash = dmyDash.replace(/-/g, "/");
   const sh = targetShift.toLowerCase();
   const shShort = sh === "morning" ? "m" : "e";
-  const variants = new Set([
+  return new Set([
     frameKey(targetISO, targetShift).toLowerCase(),
     `${targetISO}_${sh}`,
     `${targetISO}-${sh}`,
@@ -86,18 +93,15 @@ function matchesFrameKey(keyStr, targetISO, targetShift) {
     `${dmyDash} (${sh})`,
     `${dmySlash}_${sh}`,
     `${dmySlash} (${sh})`
-  ]);
-  return variants.has(k);
+  ]).has(k);
 }
 
 function deepFindPlanInSeatingRoot(raw, targetISO, targetShift, depth = 0) {
   if (!raw || typeof raw !== "object" || depth > 5) return null;
-
   if (Array.isArray(raw)) {
     const recs = normalizeRecordsArray(raw);
     return recs.length ? { records: recs, roomCopiesMap: {} } : null;
   }
-
   if (raw.records || raw.seatMatrix) {
     const recs = normalizeRecordsArray(raw.records);
     if (recs.length) {
@@ -107,17 +111,11 @@ function deepFindPlanInSeatingRoot(raw, targetISO, targetShift, depth = 0) {
       };
     }
   }
-
   for (const [k, v] of Object.entries(raw)) {
     if (!v || typeof v !== "object") continue;
     const vDate = parseAnyDateISO(v.date ?? v.Date ?? v.examDate ?? "");
     const vShift = v.shift ?? v.Shift ? normShift(v.shift ?? v.Shift) : "";
-
-    if (matchesFrameKey(k, targetISO, targetShift)) {
-      const found = deepFindPlanInSeatingRoot(v, targetISO, targetShift, depth + 1);
-      if (found) return found;
-    }
-    if (vDate === targetISO && (!vShift || vShift === targetShift)) {
+    if (matchesFrameKey(k, targetISO, targetShift) || (vDate === targetISO && (!vShift || vShift === targetShift))) {
       const found = deepFindPlanInSeatingRoot(v, targetISO, targetShift, depth + 1);
       if (found) return found;
     }
@@ -127,7 +125,6 @@ function deepFindPlanInSeatingRoot(raw, targetISO, targetShift, depth = 0) {
       if (found) return found;
     }
   }
-
   for (const [, v] of Object.entries(raw)) {
     if (!v || typeof v !== "object") continue;
     const found = deepFindPlanInSeatingRoot(v, targetISO, targetShift, depth + 1);
@@ -136,28 +133,31 @@ function deepFindPlanInSeatingRoot(raw, targetISO, targetShift, depth = 0) {
   return null;
 }
 
-function extractLegacySeatingRows(raw, targetISO, targetShift) {
+function extractLegacySeatingRows(raw, targetISO, targetShift, currentUser) {
   if (!raw || typeof raw !== "object") return [];
+  const uTarget = String(currentUser || "").trim().toLowerCase();
   const rows = [];
+  const matchedUserRows = [];
+
   const walk = (node) => {
     if (!node || typeof node !== "object") return;
-    if (Array.isArray(node)) {
-      node.forEach(walk);
-      return;
-    }
+    if (Array.isArray(node)) return node.forEach(walk);
     const hasRowFields = (node.RollNumber ?? node.roll) !== undefined && (node.RoomNo ?? node.room) !== undefined;
     if (hasRowFields) {
       const rDate = parseAnyDateISO(node.Date ?? node.date ?? "");
       const rShift = normShift(node.Shift ?? node.shift ?? "Morning");
       if (rDate === targetISO && rShift === targetShift) {
-        rows.push(...normalizeRecordsArray([node]));
+        const rUser = String(node.Username ?? node.username ?? "").trim().toLowerCase();
+        const norm = normalizeRecordsArray([node]);
+        rows.push(...norm);
+        if (!uTarget || !rUser || rUser === uTarget) matchedUserRows.push(...norm);
       }
       return;
     }
     Object.values(node).forEach(walk);
   };
   walk(raw);
-  return rows;
+  return matchedUserRows.length ? matchedUserRows : rows;
 }
 
 function extractLockFlag(raw, targetISO, targetShift) {
@@ -177,45 +177,43 @@ function extractLockFlag(raw, targetISO, targetShift) {
   return false;
 }
 
-function parseSeatingWorkbookToRecords(wb) {
+function parseSeatingWorkbookToRecords(wb, targetISO, targetShift, currentUser) {
+  const uTarget = String(currentUser || "").trim().toLowerCase();
+
+  if (wb.Sheets?.Seating_State_Store) {
+    const rawRows = window.XLSX.utils.sheet_to_json(wb.Sheets.Seating_State_Store, { defval: "" });
+    const filtered = rawRows.filter((r) => {
+      const d = parseAnyDateISO(r.Date ?? r.date ?? "");
+      const s = normShift(r.Shift ?? r.shift ?? "Morning");
+      const u = String(r.Username ?? r.username ?? "").trim().toLowerCase();
+      return d === targetISO && s === targetShift && (!uTarget || !u || u === uTarget);
+    });
+    const norm = normalizeRecordsArray(filtered);
+    if (norm.length) return norm;
+  }
+
   const out = [];
   (wb.SheetNames || []).forEach((sheetName) => {
-    const ws = wb.Sheets[sheetName];
-    const aoa = window.XLSX.utils.sheet_to_json(ws, { header: 1, defval: "" });
+    if (sheetName === "Seating_State_Store") return;
+    const aoa = window.XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { header: 1, defval: "" });
     if (!aoa.length) return;
-
-    // Flat export format: Room, Row, Bench, Roll No, Paper Code
     const hdr = aoa[0].map((c) => String(c || "").trim().toLowerCase());
     if (hdr.includes("roll no") && hdr.includes("room")) {
-      const iRoom = hdr.indexOf("room");
-      const iRow = hdr.indexOf("row");
-      const iBench = hdr.indexOf("bench");
-      const iRoll = hdr.indexOf("roll no");
+      const iRoom = hdr.indexOf("room"), iRow = hdr.indexOf("row"), iBench = hdr.indexOf("bench"), iRoll = hdr.indexOf("roll no");
       const iCode = hdr.findIndex((h) => h.includes("code"));
       for (let r = 1; r < aoa.length; r++) {
         const row = aoa[r];
-        const roll = String(row[iRoll] ?? "").trim();
-        const room = String(row[iRoom] ?? "").trim();
+        const roll = cleanCode(row[iRoll]), room = String(row[iRoom] ?? "").trim();
         if (!roll || !room) continue;
-        out.push({
-          roll,
-          code: iCode >= 0 ? String(row[iCode] ?? "").trim() : "",
-          course: "", sem: "", subject: "",
-          room,
-          row: Number(row[iRow]) || 1,
-          bench: Number(row[iBench]) || 1
-        });
+        out.push({ roll, code: iCode >= 0 ? cleanCode(row[iCode]) : "", course: "", sem: "", subject: "", room, row: Number(row[iRow]) || 1, bench: Number(row[iBench]) || 1 });
       }
       return;
     }
-
-    // Room-sheet matrix format from SeatingStudio.html
     const title = String(aoa[0]?.[0] || sheetName).trim();
     const roomMatch = title.match(/room\s*(?:no\.?:?)?\s*([a-z0-9-]+)/i);
     const roomName = (roomMatch?.[1] || sheetName).replace(/\s*\(copy\s*\d+\)$/i, "").trim();
     const rowHeaderIdx = aoa.findIndex((r) => Array.isArray(r) && r.some((c) => /^row\s*\d+/i.test(String(c || "").trim())));
     if (rowHeaderIdx < 0) return;
-
     const rowCols = aoa[rowHeaderIdx].length;
     for (let b = rowHeaderIdx + 1; b < aoa.length; b++) {
       const benchRow = aoa[b];
@@ -225,14 +223,7 @@ function parseSeatingWorkbookToRecords(wb) {
         if (!cell || cell === "-") continue;
         const m = cell.match(/^([A-Za-z0-9/-]+)\s*(?:\(([^)]+)\))?$/);
         if (!m) continue;
-        out.push({
-          roll: m[1].trim(),
-          code: (m[2] || "").trim(),
-          course: "", sem: "", subject: "",
-          room: roomName,
-          row: r + 1,
-          bench: b - rowHeaderIdx
-        });
+        out.push({ roll: m[1].trim(), code: (m[2] || "").trim(), course: "", sem: "", subject: "", room: roomName, row: r + 1, bench: b - rowHeaderIdx });
       }
     }
   });
@@ -312,7 +303,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
         <form id="stRoomForm" class="subbox">
           <input id="stRoomId" type="hidden" />
           <div class="row" style="margin-bottom:8px;">
-            <input id="stRoomName" placeholder="Room Identifier (e.g. 13)" required style="flex:1;min-width:180px;" />
+            <input id="stRoomName" placeholder="Room Identifier (e.g. Room No. 26)" required style="flex:1;min-width:180px;" />
             <label class="small fw-bold">Rows:
               <input id="stRowsCount" type="number" min="1" max="12" value="4" style="width:74px;" />
             </label>
@@ -375,7 +366,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
   const rowsCountEl = container.querySelector("#stRowsCount");
   const rowInputsEl = container.querySelector("#stRowInputs");
 
-  function renderRowInputs(existing = [7, 7, 7, 7]) {
+  function renderRowInputs(existing = [8, 8, 7, 7]) {
     const count = Math.max(1, Math.min(12, Number(rowsCountEl.value) || existing.length || 4));
     rowsCountEl.value = count;
     rowInputsEl.innerHTML = Array.from({ length: count }, (_, i) => {
@@ -393,18 +384,13 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       const ov = shiftOverrides[b.id];
       const rows = ov ? normalizeRows(ov.Row ?? ov.rows ?? b.rows) : b.rows;
       const capacity = ov ? Number(ov.Capacity ?? ov.capacity ?? rowsCapacity(rows)) : b.capacity;
-      return {
-        id: b.id, roomName: b.roomName, baseCapacity: b.capacity, baseRows: b.rows,
-        capacity, rows, isOverride: Boolean(ov)
-      };
+      return { id: b.id, roomName: b.roomName, baseCapacity: b.capacity, baseRows: b.rows, capacity, rows, isOverride: Boolean(ov) };
     });
   }
 
   function findRoomConfig(rName) {
     const eff = getEffectiveRooms();
-    return eff.find((r) => r.roomName === rName)
-      || eff.find((r) => normRoomCompare(r.roomName) === normRoomCompare(rName))
-      || null;
+    return eff.find((r) => r.roomName === rName) || eff.find((r) => normRoomCompare(r.roomName) === normRoomCompare(rName)) || null;
   }
 
   function fillRoomForm(roomId) {
@@ -581,7 +567,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       roomCopiesMap = { ...planEntry.roomCopiesMap };
       planSourceLabel = "seatingPlans";
     } else {
-      const legacy = extractLegacySeatingRows(latestLegacyRowsRaw, activeDate, activeShift);
+      const legacy = extractLegacySeatingRows(latestLegacyRowsRaw, activeDate, activeShift, username);
       if (legacy.length > 0) {
         seatingRecords = legacy;
         roomCopiesMap = {};
@@ -617,16 +603,14 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     reader.onload = (e) => {
       try {
         const wb = window.XLSX.read(new Uint8Array(e.target.result), { type: "array" });
-        const parsed = parseSeatingWorkbookToRecords(wb);
-        if (!parsed.length) return setErr("Excel file mein seating rows nahi mile.");
+        const parsed = parseSeatingWorkbookToRecords(wb, activeDate, activeShift, username);
+        if (!parsed.length) return setErr(`${fmtDate(activeDate)} (${activeShift}) ke liye Excel mein seating rows nahi mile.`);
         seatingRecords = parsed;
-        planSourceLabel = "Excel Restored";
+        planSourceLabel = "Excel Seating_State_Store";
         rebuildPending();
         renderPlanPreview();
         setOk(`Excel se ${parsed.length} seats restore ho gayin. Save Seating Plan dabayein.`);
-      } catch (err) {
-        setErr(err.message || "Excel restore failed.");
-      }
+      } catch (err) { setErr(err.message || "Excel restore failed."); }
     };
     reader.readAsArrayBuffer(file);
   });
@@ -636,7 +620,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
   container.querySelector("#stClearRoomBtn").addEventListener("click", () => {
     container.querySelector("#stRoomForm").reset();
     container.querySelector("#stRoomId").value = "";
-    renderRowInputs([7, 7, 7, 7]);
+    renderRowInputs([8, 8, 7, 7]);
   });
 
   container.querySelector("#stRoomForm").addEventListener("submit", async (e) => {
@@ -766,7 +750,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     applySavedPlansFromSources();
   }
 
-  renderRowInputs([7, 7, 7, 7]);
+  renderRowInputs([8, 8, 7, 7]);
   unsubRooms = subscribeRoomsMaster((list) => {
     if (destroyed) return;
     masterRooms = list || [];
