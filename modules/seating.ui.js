@@ -57,11 +57,11 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
 
   container.innerHTML = `
     <style>
-      .seat-split { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 14px; align-items: start; }
-      .seat-panel { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 10px; padding: 14px; }
+      .seat-stack { display: flex; flex-direction: column; gap: 14px; }
+      .seat-panel { width: 100%; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 10px; padding: 14px; }
       .seat-rows-box { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
-      .seat-room-list { max-height: 290px; overflow: auto; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; margin-top: 8px; }
-      .seat-preview { margin-top: 14px; border: 1.5px solid #0f172a; border-radius: 10px; padding: 16px; background: #fff; color: #000; }
+      .seat-room-list { max-height: 310px; overflow: auto; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; margin-top: 8px; }
+      .seat-preview { width: 100%; margin-top: 14px; border: 1.5px solid #0f172a; border-radius: 10px; padding: 16px; background: #fff; color: #000; }
       .seating-page-sheet { border: 1.5px solid #000; padding: 10px; margin-bottom: 12px; page-break-inside: avoid; }
       .seating-page-sheet table { width: 100%; border-collapse: collapse; table-layout: fixed; text-align: center; }
       .seating-page-sheet th, .seating-page-sheet td { border: 1px solid #000; padding: 4px; font-size: 12px; }
@@ -82,70 +82,69 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     <div id="seatErr" class="err"></div>
     <div id="seatOk" class="ok"></div>
 
-    <div class="seat-split">
-      <!-- LEFT 50%: ROOM MASTER & SHIFT OVERRIDE (Moved from Master Control) -->
+    <div class="seat-stack">
+      <!-- 1. FULL WIDTH: ROOM MASTER & SHIFT LAYOUT -->
       <div class="seat-panel">
         <h4 style="margin:0 0 8px 0;">Rooms &amp; Shift Layout</h4>
         <div class="subbox">
           <div class="row">
             <strong class="small">Override:</strong>
-            <select id="stOvRoom" style="flex:1;min-width:150px;"><option value="">Pick Room for Override</option></select>
+            <select id="stOvRoom" style="flex:1;min-width:200px;"><option value="">Pick Room for Override</option></select>
             <button type="button" id="stResetOvBtn" class="warn">Reset Override</button>
           </div>
         </div>
         <form id="stRoomForm" class="subbox">
           <input id="stRoomId" type="hidden" />
           <div class="row" style="margin-bottom:8px;">
-            <input id="stRoomName" placeholder="Room Identifier (e.g. 13)" required style="flex:1;min-width:140px;" />
+            <input id="stRoomName" placeholder="Room Identifier (e.g. 13)" required style="flex:1;min-width:180px;" />
             <label class="small fw-bold">Rows:
-              <input id="stRowsCount" type="number" min="1" max="12" value="4" style="width:68px;" />
+              <input id="stRowsCount" type="number" min="1" max="12" value="4" style="width:74px;" />
             </label>
-          </div>
-          <div id="stRowInputs" class="seat-rows-box"></div>
-          <div class="row" style="margin-top:8px;">
             <button type="submit" id="stSaveMasterRoomBtn">Save Master Room</button>
             <button type="button" id="stSaveShiftRoomBtn" class="secondary">Save for Date &amp; Shift</button>
             <button type="button" id="stClearRoomBtn" class="ghost">Clear</button>
           </div>
+          <div id="stRowInputs" class="seat-rows-box"></div>
         </form>
         <div id="stRoomsList" class="seat-room-list"></div>
       </div>
 
-      <!-- RIGHT 50%: SEATING PLAN GENERATION -->
+      <!-- 2. FULL WIDTH: SEATING PLAN GENERATION -->
       <div class="seat-panel">
         <h4 style="margin:0 0 8px 0;">Seating Plan Generation</h4>
         <div class="row">
-          <select id="spRoomSelect" style="flex:1;min-width:180px;"></select>
-          <select id="spCopies" style="width:110px;">
+          <select id="spRoomSelect" style="flex:1;min-width:220px;"></select>
+          <select id="spCopies" style="width:120px;">
             <option value="1">1 Copy</option>
             <option value="2" selected>2 Copies</option>
             <option value="3">3 Copies</option>
             <option value="4">4 Copies</option>
           </select>
           <button type="button" id="spAddRoomBtn" class="secondary">+ Add Room</button>
+          <button type="button" id="spClearBtn" class="ghost">Clear Rough Plan</button>
         </div>
         <div id="spRoomMeta" class="small" style="margin-top:8px;color:#475569;"></div>
 
         <div class="row" style="margin-top:10px;justify-content:space-between;">
-          <span class="badge badge-base" id="spTotalBadge">Loaded: 0</span>
-          <span class="badge badge-ov" id="spRemBadge">Remaining: 0</span>
-          <button type="button" id="spClearBtn" class="ghost">Clear Rough Plan</button>
+          <div class="row">
+            <span class="badge badge-base" id="spTotalBadge">Loaded: 0</span>
+            <span class="badge badge-ov" id="spRemBadge">Remaining: 0</span>
+          </div>
+          <div class="row">
+            <select id="spOrient">
+              <option value="portrait">A4 Portrait</option>
+              <option value="landscape">A4 Landscape</option>
+            </select>
+            <button type="button" id="spPrintBtn">Print / Save PDF</button>
+            <button type="button" id="spExcelBtn" class="secondary">Download Excel (.xlsx)</button>
+          </div>
         </div>
 
         <div id="spCopiesList" class="row" style="margin-top:10px;"></div>
-
-        <div class="row" style="margin-top:12px;">
-          <select id="spOrient">
-            <option value="portrait">A4 Portrait</option>
-            <option value="landscape">A4 Landscape</option>
-          </select>
-          <button type="button" id="spPrintBtn">Print / Save PDF</button>
-          <button type="button" id="spExcelBtn" class="secondary">Download Excel (.xlsx)</button>
-        </div>
       </div>
     </div>
 
-    <!-- BOTTOM: OFFICIAL PRINT PREVIEW -->
+    <!-- 3. FULL WIDTH: OFFICIAL PRINT PREVIEW -->
     <div class="seat-preview">
       <div class="row" style="justify-content:space-between;margin-bottom:8px;">
         <strong>Seating Plan Print Preview</strong>
@@ -167,7 +166,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     rowsCountEl.value = count;
     rowInputsEl.innerHTML = Array.from({ length: count }, (_, i) => {
       const val = existing[i] !== undefined ? existing[i] : 7;
-      return `<label class="small fw-bold">R${i + 1}: <input type="number" min="0" class="st-row-cap" value="${esc(val)}" style="width:62px;" /></label>`;
+      return `<label class="small fw-bold">R${i + 1}: <input type="number" min="0" class="st-row-cap" value="${esc(val)}" style="width:68px;" /></label>`;
     }).join("");
   }
 
@@ -273,7 +272,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     const prev = sel.value;
     sel.innerHTML = effRooms.length
       ? effRooms.map((r) => `<option value="${esc(r.roomName)}">${esc(r.roomName)} (${esc(r.capacity)} seats)</option>`).join("")
-      : `<option value="">Add Room on Left First</option>`;
+      : `<option value="">Add Room Above First</option>`;
     if (prev && effRooms.some((r) => r.roomName === prev)) sel.value = prev;
     updateRoomMeta();
   }
