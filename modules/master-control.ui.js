@@ -31,6 +31,15 @@ function fmtDate(iso) {
   return p.length === 3 && p[0].length === 4 ? `${p[2]}-${p[1]}-${p[0]}` : d || "-";
 }
 
+function formatCourseWithSem(course, semester) {
+  const c = String(course || "").trim();
+  const semRaw = String(semester || "").trim().replace(/^sem[-\s]*/i, "");
+  if (!c && !semRaw) return "-";
+  if (!semRaw) return c;
+  if (/sem[-\s]*\d+/i.test(c)) return c;
+  return c ? `${c} Sem-${semRaw}` : `Sem-${semRaw}`;
+}
+
 const DESIGNATIONS = [
   "Chief Superintendent",
   "Center Superintendent",
@@ -127,7 +136,7 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
           <option value="Morning">Morning</option>
           <option value="Evening">Evening</option>
         </select>
-        <input id="mcSchClass" placeholder="Course / Class (Auto)" style="width:165px;" />
+        <input id="mcSchClass" placeholder="Course / Class (Auto)" style="width:220px;" />
         <input id="mcSchSub" placeholder="Subject (Auto)" style="min-width:190px;" />
         <button type="submit">Save / Update</button>
         <button type="button" id="mcClearSchBtn" class="ghost">Clear</button>
@@ -199,9 +208,15 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
       data.rows.forEach((r) => {
         const code = normalizeQpid(r.paperCode);
         if (!code) return;
-        if (!map[code]) map[code] = { className: r.course || "", subject: r.subjectName || "" };
-        else {
+        if (!map[code]) {
+          map[code] = {
+            className: r.course || "",
+            semester: r.semester || "",
+            subject: r.subjectName || ""
+          };
+        } else {
           if (!map[code].className && r.course) map[code].className = r.course;
+          if (!map[code].semester && r.semester) map[code].semester = r.semester;
           if (!map[code].subject && r.subjectName) map[code].subject = r.subjectName;
         }
       });
@@ -379,7 +394,7 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
   schCodeEl.addEventListener("input", () => {
     const meta = qpidMetaMap[normalizeQpid(schCodeEl.value)];
     if (meta) {
-      if (!schClassEl.value.trim()) schClassEl.value = meta.className || "";
+      if (!schClassEl.value.trim()) schClassEl.value = formatCourseWithSem(meta.className, meta.semester);
       if (!schSubEl.value.trim()) schSubEl.value = meta.subject || "";
     }
   });
@@ -393,7 +408,9 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
         const dt = normDateISO(s["Exam Date"] ?? s.Date ?? s.date ?? s.examDate ?? "");
         const qpid = normalizeQpid(s["Paper Code"] ?? s.paperCode ?? s.code ?? "");
         const stMeta = qpidMetaMap[qpid] || {};
-        const cls = s.Class || s.className || s.Course || s.course || stMeta.className || "-";
+        const rawCls = s.Class || s.className || s.Course || s.course || stMeta.className || "";
+        const sem = s.Semester || s.semester || s.Sem || s.sem || stMeta.semester || "";
+        const cls = formatCourseWithSem(rawCls, sem);
         const sub = s.Subject || s.subject || s["Subject Name"] || stMeta.subject || "-";
         return `<tr><td><b>${esc(qpid)}</b></td><td>${esc(fmtDate(dt))}</td><td>${esc(s.Shift ?? s.shift ?? "")}</td><td>${esc(cls)}</td><td>${esc(sub)}</td><td><button type="button" class="ghost" data-esch="${esc(s.id)}">Edit</button> <button type="button" class="ghost" data-dsch="${esc(s.id)}">Del</button></td></tr>`;
       }).join("")
@@ -404,11 +421,13 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
       const dt = normDateISO(s["Exam Date"] ?? s.Date ?? s.date ?? s.examDate ?? "");
       const qpid = normalizeQpid(s["Paper Code"] ?? s.paperCode ?? s.code ?? "");
       const stMeta = qpidMetaMap[qpid] || {};
+      const rawCls = s.Class || s.className || s.Course || s.course || stMeta.className || "";
+      const sem = s.Semester || s.semester || s.Sem || s.sem || stMeta.semester || "";
       container.querySelector("#mcSchId").value = s.id;
       schCodeEl.value = qpid;
       container.querySelector("#mcSchDate").value = dt || activeDate;
       container.querySelector("#mcSchShift").value = normShift(s.Shift ?? s.shift ?? "Morning");
-      schClassEl.value = s.Class || s.className || s.Course || s.course || stMeta.className || "";
+      schClassEl.value = formatCourseWithSem(rawCls, sem);
       schSubEl.value = s.Subject || s.subject || s["Subject Name"] || stMeta.subject || "";
     }));
     el.querySelectorAll("[data-dsch]").forEach((btn) => btn.addEventListener("click", async () => {
@@ -430,7 +449,8 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
         paperCode: qpid,
         date: container.querySelector("#mcSchDate").value,
         shift: container.querySelector("#mcSchShift").value,
-        className: schClassEl.value.trim() || stMeta.className || "",
+        className: schClassEl.value.trim() || formatCourseWithSem(stMeta.className, stMeta.semester),
+        semester: stMeta.semester || "",
         subject: schSubEl.value.trim() || stMeta.subject || "",
         username
       });
