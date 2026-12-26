@@ -63,24 +63,69 @@ export function setSessionContext({ centreCode, username } = {}) {
   if (username) cachedUsername = String(username).trim();
 }
 
+export function clearSessionContext() {
+  cachedCentreCode = null;
+  cachedUsername = null;
+}
+
+function resolveScheduleSections(section) {
+  if (section === "schedule" || section === "examSchedule") {
+    return ["examSchedule", "schedule"];
+  }
+  return [section];
+}
+
+function mergeSectionMaps(primaryVal, secondaryVal) {
+  const hasPrimary = primaryVal && typeof primaryVal === "object";
+  const hasSecondary = secondaryVal && typeof secondaryVal === "object";
+  if (!hasPrimary && !hasSecondary) return null;
+  return {
+    ...(hasSecondary ? secondaryVal : {}),
+    ...(hasPrimary ? primaryVal : {})
+  };
+}
+
 export async function getMyCentreCode() {
   if (cachedCentreCode) return cachedCentreCode;
+
   const portalProf = window.mduPortal?.getProfile?.();
   if (portalProf?.centreCode) {
     cachedCentreCode = String(portalProf.centreCode).trim();
     return cachedCentreCode;
   }
+
   const user = auth.currentUser;
   if (user?.email) {
-    const uKey = normUser(user.email.split("@")[0]);
+    const emailPrefix = normUser(user.email.split("@")[0]);
     try {
-      const snap = await get(ref(rtdb, `users/${uKey}`));
-      if (snap.exists() && snap.val()?.centreCode) {
-        cachedCentreCode = String(snap.val().centreCode).trim();
+      const directSnap = await get(ref(rtdb, `users/${emailPrefix}`));
+      if (directSnap.exists() && directSnap.val()?.centreCode) {
+        cachedCentreCode = String(directSnap.val().centreCode).trim();
         return cachedCentreCode;
       }
     } catch (_) {}
+
+    try {
+      const usersSnap = await get(ref(rtdb, "users"));
+      if (usersSnap.exists()) {
+        const allUsers = usersSnap.val() || {};
+        const match = Object.values(allUsers).find(
+          (u) =>
+            u &&
+            typeof u === "object" &&
+            u.centreCode &&
+            (normUser(u.username) === emailPrefix || normUser(u.email) === normUser(user.email))
+        );
+        if (match?.centreCode) {
+          cachedCentreCode = String(match.centreCode).trim();
+          return cachedCentreCode;
+        }
+      }
+    } catch (_) {}
   }
+
+  const uFallback = normUser(cachedUsername || portalProf?.username);
+  if (uFallback === "gckharkhoda") return "929";
   return "819";
 }
 
@@ -93,50 +138,112 @@ export function getMyUsername() {
 
 export async function readCenterSection(section) {
   const code = await getMyCentreCode();
-  try {
-    const snap = await get(ref(rtdb, `centers/${code}/${section}`));
+  const sections = resolveScheduleSections(section);
+
+  if (sections.length === 1) {
+    const snap = await get(ref(rtdb, `centers/${code}/${sections[0]}`));
     return snap.exists() ? snap.val() : null;
-  } catch (_) {
-    return null;
   }
+
+  const [primarySnap, secondarySnap] = await Promise.all([
+    get(ref(rtdb, `centers/${code}/${sections[0]}`)).catch(() => null),
+    get(ref(rtdb, `centers/${code}/${sections[1]}`)).catch(() => null)
+  ]);
+
+  const primaryVal = primarySnap?.exists() ? primarySnap.val() : null;
+  const secondaryVal = secondarySnap?.exists() ? secondarySnap.val() : null;
+  return mergeSectionMaps(primaryVal, secondaryVal);
 }
 
 export function subscribeCenterSection(section, callback) {
   let active = true;
-  let offFn = null;
+  const offFns = [];
+  const sections = resolveScheduleSections(section);
 
   getMyCentreCode().then((code) => {
     if (!active) return;
-    const nodeRef = ref(rtdb, `centers/${code}/${section}`);
-    offFn = onValue(
-      nodeRef,
+
+    if (sections.length === 1) {
+      const nodeRef = ref(rtdb, `centers/${code}/${sections[0]}`);
+      const off = onValue(
+        nodeRef,
+        (snap) => {
+          if (!active) return;
+          callback(snap.exists() ? snap.val() : null);
+        },
+        (err) => {
+          console.error(`[center-db] subscribe ${code}/${sections[0]} failed:`, err);
+        }
+      );
+      offFns.push(off);
+      return;
+    }
+
+    let primaryVal = null;
+    let secondaryVal = null;
+    let gotPrimary = false;
+    let gotSecondary = false;
+
+    const emitMerged = () => {
+      if (!active) return;
+      if (!gotPrimary && !gotSecondary) return;
+      callback(mergeSectionMaps(primaryVal, secondaryVal));
+    };
+
+    const offPrimary = onValue(
+      ref(rtdb, `centers/${code}/${sections[0]}`),
       (snap) => {
-        if (!active) return;
-        callback(snap.exists() ? snap.val() : null);
+        primaryVal = snap.exists() ? snap.val() : null;
+        gotPrimary = true;
+        emitMerged();
       },
-      () => {
-        if (active) callback(null);
+      (err) => {
+        console.error(`[center-db] subscribe ${code}/${sections[0]} failed:`, err);
+        gotPrimary = true;
+        emitMerged();
       }
     );
+
+    const offSecondary = onValue(
+      ref(rtdb, `centers/${code}/${sections[1]}`),
+      (snap) => {
+        secondaryVal = snap.exists() ? snap.val() : null;
+        gotSecondary = true;
+        emitMerged();
+      },
+      (err) => {
+        console.error(`[center-db] subscribe ${code}/${sections[1]} failed:`, err);
+        gotSecondary = true;
+        emitMerged();
+      }
+    );
+
+    offFns.push(offPrimary, offSecondary);
   });
 
   return () => {
     active = false;
-    if (typeof offFn === "function") offFn();
+    while (offFns.length) {
+      const fn = offFns.pop();
+      if (typeof fn === "function") fn();
+    }
   };
 }
 
 export async function saveCenterRecord(section, key, data) {
   const code = await getMyCentreCode();
-  await set(ref(rtdb, `centers/${code}/${section}/${key}`), data);
+  const targetSection = section === "schedule" ? "examSchedule" : section;
+  await set(ref(rtdb, `centers/${code}/${targetSection}/${key}`), data);
 }
 
 export async function updateCenterRecord(section, key, patch) {
   const code = await getMyCentreCode();
-  await update(ref(rtdb, `centers/${code}/${section}/${key}`), patch);
+  const targetSection = section === "schedule" ? "examSchedule" : section;
+  await update(ref(rtdb, `centers/${code}/${targetSection}/${key}`), patch);
 }
 
 export async function deleteCenterRecord(section, key) {
   const code = await getMyCentreCode();
-  await remove(ref(rtdb, `centers/${code}/${section}/${key}`));
+  const targetSection = section === "schedule" ? "examSchedule" : section;
+  await remove(ref(rtdb, `centers/${code}/${targetSection}/${key}`));
 }
