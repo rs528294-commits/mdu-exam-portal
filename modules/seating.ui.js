@@ -128,8 +128,9 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       .seat-preview { width: 100%; margin-top: 14px; border: 1.5px solid #0f172a; border-radius: 10px; padding: 16px; background: #fff; color: #000; }
       .seating-page-sheet { border: 1.8px solid #000; border-radius: 3px; padding: 8px 10px; margin-bottom: 12px; background: #fff; page-break-inside: avoid; }
       .seating-page-sheet table { width: 100%; border-collapse: collapse; table-layout: fixed; text-align: center; }
-      .seating-page-sheet th, .seating-page-sheet td { border: 1px solid #000; padding: 3px 4px; font-size: 12px; }
-      .seating-code-line { font-size: 11.5px; line-height: 1.35; border-bottom: 1px solid #666; padding-bottom: 4px; margin-bottom: 6px; }
+      .seating-page-sheet th, .seating-page-sheet td { border: 1px solid #000; padding: 4px 5px; font-size: 13px; }
+      .seating-page-sheet td b { font-size: 14px; }
+      .seating-code-line { font-size: 12.5px; line-height: 1.35; border-bottom: 1px solid #666; padding-bottom: 4px; margin-bottom: 6px; }
       .code-order-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px; margin-top: 8px; }
       .code-order-card { border: 1px solid #cbd5e1; border-radius: 7px; padding: 8px 10px; background: #fff; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
     </style>
@@ -470,7 +471,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
 
     return `
       <div class="seating-page-sheet">
-        <div class="row" style="justify-content:space-between;border-bottom:1.5px solid #000;padding-bottom:4px;margin-bottom:4px;">
+        <div class="row" style="justify-content:space-between;border-bottom:1.5px solid #000;padding-bottom:4px;margin-bottom:4px;font-size:13px;">
           <b>${esc(formatRoomTitle(rName))} | Total Strength: ${orderedRecs.length}</b>
           <b>${esc(college)} (${esc(centre)})</b>
           <b>Date: ${esc(fmtDate(activeDate))} | ${esc(activeShift)}</b>
@@ -700,13 +701,33 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
 
   container.querySelector("#spPrintBtn").addEventListener("click", () => {
     const orient = container.querySelector("#spOrient").value;
-    const pages = [];
+    const sheets = [];
     Object.entries(roomSingleHtmlMap).forEach(([rName, html]) => {
       const c = Number(roomCopiesMap[rName]) || 1;
-      for (let i = 0; i < c; i++) pages.push(html);
+      for (let i = 0; i < c; i++) sheets.push(html);
     });
+
+    const chunkSize = 3;
+    const pagesHtml = [];
+    for (let i = 0; i < sheets.length; i += chunkSize) {
+      const chunk = sheets.slice(i, i + chunkSize).join("");
+      const isLast = i + chunkSize >= sheets.length;
+      pagesHtml.push(
+        `<div class="seat-print-page" style="${isLast ? "" : "page-break-after:always;"}">${chunk}</div>`
+      );
+    }
+
     const w = window.open("", "_blank");
-    w.document.write(`<!DOCTYPE html><html><head><title>Seating Plan</title><style>@page{size:A4 ${orient};margin:6mm;}body{font-family:Arial,sans-serif;color:#000;}.seating-page-sheet{border:1.8px solid #000;padding:8px;margin-bottom:8px;page-break-inside:avoid;}.seating-code-line{font-size:11px;border-bottom:1px solid #666;padding-bottom:3px;margin-bottom:5px;}table{width:100%;border-collapse:collapse;table-layout:fixed;text-align:center;}th,td{border:1px solid #000;padding:3px;font-size:11px;}</style></head><body>${pages.join("") || builtHtml}<script>setTimeout(()=>window.print(),300)<\/script></body></html>`);
+    w.document.write(`<!DOCTYPE html><html><head><title>Seating Plan</title><style>
+      @page{size:A4 ${orient};margin:6mm;}
+      body{font-family:Arial,sans-serif;color:#000;margin:0;}
+      .seat-print-page:last-child{page-break-after:auto;}
+      .seating-page-sheet{border:1.8px solid #000;padding:8px 10px;margin-bottom:10px;page-break-inside:avoid;}
+      .seating-code-line{font-size:12.5px;line-height:1.35;border-bottom:1px solid #666;padding-bottom:4px;margin-bottom:6px;}
+      table{width:100%;border-collapse:collapse;table-layout:fixed;text-align:center;}
+      th,td{border:1px solid #000;padding:4px 5px;font-size:13px;}
+      td b{font-size:14px;}
+    </style></head><body>${pagesHtml.join("") || builtHtml}<script>setTimeout(()=>window.print(),300)<\/script></body></html>`);
     w.document.close();
   });
 
