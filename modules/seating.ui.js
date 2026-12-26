@@ -131,10 +131,11 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       .seating-hdr-left { font-size: 15px; font-weight: 700; white-space: nowrap; }
       .seating-hdr-center { font-size: 13px; font-weight: 700; text-align: center; flex: 1; }
       .seating-hdr-right { font-size: 12.5px; font-weight: 700; white-space: nowrap; text-align: right; }
-      .seating-page-sheet table { width: 100%; border-collapse: collapse; table-layout: fixed; text-align: center; }
-      .seating-page-sheet th, .seating-page-sheet td { border: 1px solid #000; padding: 4px 5px; font-size: 13px; }
-      .seating-page-sheet td b { font-size: 14px; }
-      .seating-code-line { font-size: 12.5px; line-height: 1.35; border-bottom: 1px solid #666; padding-bottom: 4px; margin-bottom: 6px; }
+      .seating-code-line { display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; line-height: 1.35; border-bottom: 1.5px solid #000; padding-bottom: 5px; margin-bottom: 6px; }
+      .seating-code-row { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .seating-row-hdr-line { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 700; border-bottom: 1.5px solid #000; padding-bottom: 4px; margin-bottom: 6px; }
+      .seating-row-hdr-line span { flex: 1; text-align: center; }
+      .seating-absent-area { min-height: 54px; font-size: 13px; line-height: 1.55; }
       .code-order-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px; margin-top: 8px; }
       .code-order-card { border: 1px solid #cbd5e1; border-radius: 7px; padding: 8px 10px; background: #fff; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
     </style>
@@ -439,9 +440,8 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     );
 
     const paperSummary = new Map();
-    const matrix = {};
+    const byRow = new Map();
     let maxRow = roomObj?.rows?.length || 4;
-    let maxBench = Math.max(...(roomObj?.rows || [7]), 1);
 
     orderedRecs.forEach((st) => {
       const meta = studentLookup.byRollCode.get(seatPairKey(st.roll, st.code)) || studentLookup.byCode.get(st.code) || {};
@@ -449,29 +449,29 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       const sem = st.sem || meta.sem || "-";
       const subject = st.subject || meta.subject || "-";
       const key = `${course}_${sem}_${st.code}`;
-      const p = paperSummary.get(key) || { course, sem, subject, code: st.code, count: 0 };
-      p.count += 1;
+      const p = paperSummary.get(key) || { course, sem, subject, code: st.code, rolls: [] };
+      p.rolls.push(st.roll);
       paperSummary.set(key, p);
 
-      const rIdx = Math.max(0, (Number(st.row) || 1) - 1);
-      const bIdx = Math.max(0, (Number(st.bench) || 1) - 1);
-      maxRow = Math.max(maxRow, rIdx + 1);
-      maxBench = Math.max(maxBench, bIdx + 1);
-      if (!matrix[rIdx]) matrix[rIdx] = {};
-      matrix[rIdx][bIdx] = st;
+      const rIdx = Math.max(1, Number(st.row) || 1);
+      maxRow = Math.max(maxRow, rIdx);
+      if (!byRow.has(rIdx)) byRow.set(rIdx, []);
+      byRow.get(rIdx).push(st.roll);
     });
 
-    const rowCaps = Array.from({ length: maxRow }, (_, i) => Math.max(roomObj?.rows?.[i] || 0, maxBench));
     const summaryHtml = [...paperSummary.values()]
-      .map((p) => `<span style="margin-right:12px;"><b>${esc(p.course)}</b> (Sem ${esc(p.sem)}) • <b>${esc(p.code)} (${p.count})</b> - ${esc(p.subject)}</span>`)
+      .map((p) => {
+        const range = p.rolls.length > 1 ? `${p.rolls[0]}–${p.rolls[p.rolls.length - 1]}` : (p.rolls[0] || "");
+        return `<div class="seating-code-row"><b>${esc(p.course)}</b> (Sem ${esc(p.sem)}) • QPID <b>${esc(p.code)}</b> (${p.rolls.length}) - ${esc(p.subject)} [${esc(range)}]</div>`;
+      })
       .join("");
 
-    const bodyHtml = Array.from({ length: maxBench }, (_, b) => `
-      <tr>${rowCaps.map((_, r) => {
-        const st = matrix[r]?.[b];
-        return `<td>${st ? `<b>${esc(st.roll)}</b> <small>(${esc(st.code)})</small>` : "-"}</td>`;
-      }).join("")}</tr>
-    `).join("");
+    const rowHeadersHtml = Array.from({ length: maxRow }, (_, i) => {
+      const rNo = i + 1;
+      const rolls = byRow.get(rNo) || [];
+      const span = rolls.length ? `${rolls[0]}–${rolls[rolls.length - 1]} (${rolls.length})` : "0";
+      return `<span>Row ${rNo}: ${esc(span)}</span>`;
+    }).join("");
 
     return `
       <div class="seating-page-sheet">
@@ -481,10 +481,8 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
           <div class="seating-hdr-right">${esc(fmtDate(activeDate))} | ${esc(activeShift)}</div>
         </div>
         <div class="seating-code-line">${summaryHtml}</div>
-        <table>
-          <thead><tr>${rowCaps.map((_, i) => `<th>Row ${i + 1} (Roll - Code)</th>`).join("")}</tr></thead>
-          <tbody>${bodyHtml}</tbody>
-        </table>
+        <div class="seating-row-hdr-line">${rowHeadersHtml}</div>
+        <div class="seating-absent-area"><b>Absent Roll Nos:</b> _________________________________________________</div>
       </div>
     `;
   }
@@ -735,10 +733,11 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       .seating-hdr-left{font-size:15px;font-weight:700;white-space:nowrap;}
       .seating-hdr-center{font-size:13px;font-weight:700;text-align:center;flex:1;}
       .seating-hdr-right{font-size:12.5px;font-weight:700;white-space:nowrap;text-align:right;}
-      .seating-code-line{font-size:12.5px;line-height:1.35;border-bottom:1px solid #666;padding-bottom:4px;margin-bottom:6px;}
-      table{width:100%;border-collapse:collapse;table-layout:fixed;text-align:center;}
-      th,td{border:1px solid #000;padding:4px 5px;font-size:13px;}
-      td b{font-size:14px;}
+      .seating-code-line{display:flex;flex-direction:column;gap:2px;font-size:12.5px;line-height:1.35;border-bottom:1.5px solid #000;padding-bottom:5px;margin-bottom:6px;}
+      .seating-code-row{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+      .seating-row-hdr-line{display:flex;justify-content:space-between;gap:8px;font-size:13px;font-weight:700;border-bottom:1.5px solid #000;padding-bottom:4px;margin-bottom:6px;}
+      .seating-row-hdr-line span{flex:1;text-align:center;}
+      .seating-absent-area{min-height:54px;font-size:13px;line-height:1.55;}
     </style></head><body>${pagesHtml.join("") || builtHtml}<script>setTimeout(()=>window.print(),300)<\/script></body></html>`);
     w.document.close();
   });
