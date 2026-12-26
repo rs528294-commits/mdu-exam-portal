@@ -47,18 +47,28 @@
     .hidden { display: none !important; }
     .modal-backdrop { position: fixed; inset: 0; background: rgba(15,23,42,0.55); display: flex; align-items: center; justify-content: center; z-index: 9999; padding: 16px; }
     .modal-card { background: #fff; border-radius: 12px; padding: 20px; width: 100%; max-width: 480px; box-shadow: 0 12px 32px rgba(0,0,0,0.25); }
+    .auth-links { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; font-size: 13px; }
+    .auth-links a { color: #0f766e; text-decoration: none; font-weight: 600; }
   </style>
 </head>
 <body>
   <div id="loginCard" class="login-wrap">
     <div class="card">
-      <h2 style="margin-top:0;">MDU Exam Portal — Login</h2>
+      <h2 id="authTitle" style="margin-top:0;">MDU Exam Portal — Login</h2>
       <form id="loginForm" class="row">
+        <input id="regCollege" type="text" placeholder="Full College Name" class="hidden" style="flex:1;min-width:200px;" />
+        <input id="regCentre" type="text" placeholder="Examination Centre Code" class="hidden" style="flex:1;min-width:200px;" />
+        <input id="regEmail" type="email" placeholder="Official Email (for Reset / Alerts)" class="hidden" style="flex:1;min-width:200px;" />
         <input id="username" type="text" placeholder="Username (pawan / gckharkhoda)" autocomplete="username" required style="flex:1;min-width:200px;" />
         <input id="password" type="password" placeholder="Password" autocomplete="current-password" required style="flex:1;min-width:200px;" />
-        <button type="submit" style="width:100%;">Login</button>
+        <button id="authSubmitBtn" type="submit" style="width:100%;">Login</button>
       </form>
+      <div class="auth-links">
+        <a href="javascript:void(0);" id="toggleAuthModeBtn">New center? Sign Up here</a>
+        <a href="javascript:void(0);" id="openForgotBtn">Forgot Password (Email)?</a>
+      </div>
       <div id="loginError" class="err"></div>
+      <div id="loginOk" class="ok"></div>
     </div>
   </div>
 
@@ -109,6 +119,21 @@
     </main>
   </div>
 
+  <div id="forgotModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="row" style="justify-content:space-between;margin-bottom:10px;">
+        <h3 style="margin:0;">✉️ Reset Password via Email</h3>
+        <button type="button" id="closeForgotBtn" class="ghost">✕</button>
+      </div>
+      <div class="row">
+        <input id="forgotEmailInput" type="email" placeholder="Registered email address" style="width:100%;" />
+        <button type="button" id="sendForgotBtn" style="width:100%;">Send Password Reset Link</button>
+      </div>
+      <div id="forgotMsg" class="ok"></div>
+      <div id="forgotErr" class="err"></div>
+    </div>
+  </div>
+
   <div id="securityModal" class="modal-backdrop hidden">
     <div class="modal-card">
       <div class="row" style="justify-content:space-between;margin-bottom:10px;">
@@ -137,7 +162,7 @@
   </div>
 
   <script type="module">
-    import { loginCenter, logoutCenter, watchAuth } from "./auth/auth.service.js";
+    import { registerCenter, loginCenter, logoutCenter, watchAuth, sendAccountPasswordReset } from "./auth/auth.service.js";
     import { setSessionContext } from "./services/center-db.service.js";
     import { loadMastersSummary } from "./services/masters.service.js";
     import { mountMasterControl } from "./modules/master-control.ui.js";
@@ -152,9 +177,17 @@
     const loadFrameBtn = document.getElementById("loadFrameBtn");
     const dirtyTag = document.getElementById("frameDirtyTag");
 
+    const regCollegeEl = document.getElementById("regCollege");
+    const regCentreEl = document.getElementById("regCentre");
+    const regEmailEl = document.getElementById("regEmail");
+    const authTitleEl = document.getElementById("authTitle");
+    const authSubmitBtn = document.getElementById("authSubmitBtn");
+    const toggleAuthModeBtn = document.getElementById("toggleAuthModeBtn");
+
     const todayISO = new Date().toISOString().slice(0, 10);
     examDateEl.value = todayISO;
 
+    let isSignUpMode = false;
     let activeProfile = null;
     let activeView = "master";
     let unmountActive = null;
@@ -176,6 +209,39 @@
         if (counts.students !== undefined) document.getElementById("studentsCount").textContent = counts.students;
       }
     };
+
+    toggleAuthModeBtn.addEventListener("click", () => {
+      isSignUpMode = !isSignUpMode;
+      regCollegeEl.classList.toggle("hidden", !isSignUpMode);
+      regCentreEl.classList.toggle("hidden", !isSignUpMode);
+      regEmailEl.classList.toggle("hidden", !isSignUpMode);
+      regCollegeEl.required = isSignUpMode;
+      regCentreEl.required = isSignUpMode;
+      authTitleEl.textContent = isSignUpMode ? "MDU Exam Portal — Sign Up" : "MDU Exam Portal — Login";
+      authSubmitBtn.textContent = isSignUpMode ? "Create Center Account" : "Login";
+      toggleAuthModeBtn.textContent = isSignUpMode ? "Already registered? Login here" : "New center? Sign Up here";
+      document.getElementById("loginError").textContent = "";
+      document.getElementById("loginOk").textContent = "";
+    });
+
+    const forgotModal = document.getElementById("forgotModal");
+    document.getElementById("openForgotBtn").addEventListener("click", () => {
+      document.getElementById("forgotMsg").textContent = "";
+      document.getElementById("forgotErr").textContent = "";
+      forgotModal.classList.remove("hidden");
+    });
+    document.getElementById("closeForgotBtn").addEventListener("click", () => forgotModal.classList.add("hidden"));
+    document.getElementById("sendForgotBtn").addEventListener("click", async () => {
+      const em = document.getElementById("forgotEmailInput").value.trim();
+      document.getElementById("forgotErr").textContent = "";
+      document.getElementById("forgotMsg").textContent = "";
+      try {
+        await sendAccountPasswordReset(em);
+        document.getElementById("forgotMsg").textContent = `Password reset link ${em} par bhej diya gaya hai.`;
+      } catch (err) {
+        document.getElementById("forgotErr").textContent = err.message || "Reset mail failed.";
+      }
+    });
 
     function syncTopInputsToView(view) {
       const pf = getPageFrame(view);
@@ -325,10 +391,30 @@
     document.getElementById("loginForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       document.getElementById("loginError").textContent = "";
+      document.getElementById("loginOk").textContent = "";
+      const u = document.getElementById("username").value.trim();
+      const p = document.getElementById("password").value;
+      authSubmitBtn.disabled = true;
       try {
-        const prof = await loginCenter(document.getElementById("username").value.trim(), document.getElementById("password").value);
-        if (prof) setSessionContext({ centreCode: prof.centreCode, username: prof.username });
-      } catch (err) { document.getElementById("loginError").textContent = err.message || "Login failed"; }
+        if (isSignUpMode) {
+          const prof = await registerCenter({
+            collegeName: regCollegeEl.value.trim(),
+            centreCode: regCentreEl.value.trim(),
+            email: regEmailEl.value.trim(),
+            username: u,
+            password: p
+          });
+          if (prof) setSessionContext({ centreCode: prof.centreCode, username: prof.username });
+          document.getElementById("loginOk").textContent = "Account created! Verification email sent.";
+        } else {
+          const prof = await loginCenter(u, p);
+          if (prof) setSessionContext({ centreCode: prof.centreCode, username: prof.username });
+        }
+      } catch (err) {
+        document.getElementById("loginError").textContent = err.message || (isSignUpMode ? "Sign up failed" : "Login failed");
+      } finally {
+        authSubmitBtn.disabled = false;
+      }
     });
 
     document.getElementById("logoutBtn").addEventListener("click", async () => {
