@@ -567,6 +567,7 @@ export function mountAnswerSheetModule(container, ctx = {}) {
   return () => {};
 }
 
+export const mountAnswerSheetRecord = mountAnswerSheetModule;
 export const mountAnswerSheetsModule = mountAnswerSheetModule;
 export const mountAnswersheetsModule = mountAnswerSheetModule;
 export const mountAnswersheetModule = mountAnswerSheetModule;
