@@ -1,30 +1,16 @@
-import { ref, get } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { ref, get, set, push, onValue } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { rtdb } from "../config/firebase-config.js";
 import {
-  subscribeRoomsMaster,
-  subscribeShiftRoomOverrides,
-  saveMasterRoom,
-  reorderMasterRooms,
-  deleteMasterRoom,
-  saveShiftRoomOverride,
-  resetShiftRoomOverride,
-  normalizeRows,
-  rowsCapacity
-} from "../services/rooms.service.js";
-import {
-  subscribeCenterSection,
   getMyCentreCode,
+  getMyUsername,
+  subscribeCenterSection,
   normDateISO,
   normShift,
   cleanCode,
   isTruthy,
   makeFrameKey
 } from "../services/center-db.service.js";
-import {
-  loadExamDayStudents,
-  loadSavedSeatingState,
-  saveSeatingPlanToRTDB
-} from "../services/seating.service.js";
+import { loadExamDayStudents, loadSavedSeatingState } from "../services/seating.service.js";
 import { saveFrameModuleLock } from "../services/master-control.service.js";
 
 function esc(v) {
@@ -40,21 +26,7 @@ function fmtDate(iso) {
   return p.length === 3 && p[0].length === 4 ? `${p[2]}-${p[1]}-${p[0]}` : iso || "";
 }
 
-function normRoomKey(r) {
-  return String(r ?? "").toLowerCase().replace(/^room\s*(no\.?:?)?\s*/i, "").trim();
-}
-
-function formatRoomTitle(rName) {
-  const raw = String(rName ?? "").trim();
-  if (!raw) return "Room No: -";
-  return /^room\b/i.test(raw) ? raw : `Room No: ${raw}`;
-}
-
-function seatPairKey(roll, code) {
-  return `${String(roll ?? "").trim()}_${cleanCode(code)}`;
-}
-
-function extractSeatingLock(raw, dateStr, shiftStr) {
+function extractMemoLock(raw, dateStr, shiftStr) {
   if (!raw || typeof raw !== "object") return false;
   const targetDate = normDateISO(dateStr);
   const targetShift = normShift(shiftStr).toLowerCase();
@@ -66,12 +38,10 @@ function extractSeatingLock(raw, dateStr, shiftStr) {
 
   let frameLocked = null;
   if (entry && typeof entry === "object") {
-    if (entry.seating && typeof entry.seating === "object") {
-      frameLocked = entry.seating.locked === true || isTruthy(entry.seating.locked);
-    } else if (entry.seating !== undefined) {
-      frameLocked = entry.seating === true || isTruthy(entry.seating);
-    } else if (entry.locked !== undefined) {
-      frameLocked = entry.locked === true || isTruthy(entry.locked);
+    if (entry.memo && typeof entry.memo === "object") {
+      frameLocked = entry.memo.locked === true || isTruthy(entry.memo.locked);
+    } else if (entry.memo !== undefined) {
+      frameLocked = entry.memo === true || isTruthy(entry.memo);
     }
   }
 
@@ -81,700 +51,219 @@ function extractSeatingLock(raw, dateStr, shiftStr) {
     const dt = normDateISO(item.Date ?? item.date ?? "");
     const sh = String(item.Shift ?? item.shift ?? "").trim().toLowerCase();
     const flag = item.IsLocked ?? item.isLocked ?? item.locked;
-    return mod === "seating" && dt === targetDate && sh === targetShift && (flag === true || isTruthy(flag));
+    return mod === "memo" && dt === targetDate && sh === targetShift && (flag === true || isTruthy(flag));
   });
 
-  if (frameLocked === true || legacyLocked) return true;
-  if (frameLocked === false) return false;
-  return false;
+  return Boolean(frameLocked === true || legacyLocked);
 }
 
-export function mountSeatingStudio(container, { username, frame, onCounts }) {
+export function mountMemoBoard(container, { username, frame, onCounts }) {
   let activeDate = normDateISO(frame?.date) || new Date().toISOString().slice(0, 10);
   let activeShift = normShift(frame?.shift || "Morning");
   let isLocked = false;
   let lastLocksRaw = null;
   let loadSeq = 0;
 
-  let masterRooms = [];
-  let shiftOverrides = {};
-
   let dayStudents = [];
-  let studentLookup = { byRollCode: new Map(), byCode: new Map() };
-  let pendingStudents = [];
   let seatingRecords = [];
-  let planSource = "None";
+  let memos = [];
 
-  let customCodeOrder = [];
-  let customOrderActive = false;
-  let customOrderFrameKey = "";
-
-  let roomCopiesMap = {};
-  let roomSingleHtmlMap = {};
-  let builtHtml = "";
-
-  let unsubRooms = null;
-  let unsubOverrides = null;
   let unsubLocks = null;
+  let unsubMemos = null;
   let unsubFrame = null;
   let destroyed = false;
 
   container.innerHTML = `
-    <style>
-      .seat-stack { display: flex; flex-direction: column; gap: 14px; }
-      .seat-panel { width: 100%; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 10px; padding: 14px; }
-      .seat-rows-box { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
-      .seat-room-list { max-height: 300px; overflow: auto; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; margin-top: 8px; }
-      .seat-preview { width: 100%; margin-top: 14px; border: 1.5px solid #0f172a; border-radius: 10px; padding: 16px; background: #fff; color: #000; }
-      .seating-page-sheet { border: 1.8px solid #000; border-radius: 3px; padding: 8px 10px; background: #fff; page-break-inside: avoid; }
-      .seating-sheet-hdr { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; border-bottom: 1.5px solid #000; padding-bottom: 4px; margin-bottom: 5px; }
-      .seating-hdr-left { font-size: 15px; font-weight: 700; white-space: nowrap; }
-      .seating-hdr-center { font-size: 13px; font-weight: 700; text-align: center; flex: 1; }
-      .seating-hdr-right { font-size: 12.5px; font-weight: 700; white-space: nowrap; text-align: right; }
-      .seating-code-line { display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; line-height: 1.35; margin-bottom: 6px; }
-      .seating-code-row { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .seating-cols-grid { display: grid; gap: 12px; }
-      .seating-col-hdr { font-size: 13.5px; font-weight: 700; border-bottom: 1.5px solid #000; padding-bottom: 3px; margin-bottom: 4px; text-align: center; }
-      .seating-col-item { font-size: 13.5px; line-height: 1.45; text-align: center; }
-      .seating-col-item b { font-size: 14px; }
-      .code-order-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px; margin-top: 8px; }
-      .code-order-card { border: 1px solid #cbd5e1; border-radius: 7px; padding: 8px 10px; background: #fff; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-    </style>
-
     <div class="subbox row" style="justify-content:space-between;">
       <div class="row">
-        <h3 style="margin:0;">2. Seating Plan Studio</h3>
-        <span id="seatFrameBadge" class="badge badge-base">${esc(fmtDate(activeDate))} (${esc(activeShift)})</span>
-        <span id="seatLockBadge" class="badge badge-base">Unlocked</span>
-        <span id="seatSavedBadge" class="badge badge-base">No Plan</span>
+        <h3 style="margin:0;">3. Live Memo &amp; Absentee</h3>
+        <span id="memoFrameBadge" class="badge badge-base">${esc(fmtDate(activeDate))} (${esc(activeShift)})</span>
+        <span id="memoLockBadge" class="badge badge-base">Unlocked</span>
       </div>
       <div class="row">
-        <input id="seatDateInput" type="date" value="${esc(activeDate)}" />
-        <select id="seatShiftInput">
+        <input id="memoDateInput" type="date" value="${esc(activeDate)}" />
+        <select id="memoShiftInput">
           <option value="Morning" ${activeShift === "Morning" ? "selected" : ""}>Morning</option>
           <option value="Evening" ${activeShift === "Evening" ? "selected" : ""}>Evening</option>
         </select>
-        <button type="button" id="seatLoadBtn" class="secondary">Load Data</button>
-        <button type="button" id="seatSaveBtn">Save Seating Plan</button>
-        <button type="button" id="seatLockBtn" class="warn">Lock Module</button>
+        <button type="button" id="memoLoadBtn" class="secondary">Load Data</button>
+        <button type="button" id="memoLockBtn" class="warn">Lock Memo</button>
       </div>
     </div>
 
-    <div id="seatErr" class="err"></div>
-    <div id="seatOk" class="ok"></div>
+    <div id="memoErr" class="err"></div>
+    <div id="memoOk" class="ok"></div>
 
-    <div class="seat-stack">
-      <div class="seat-panel">
-        <h4 style="margin:0 0 8px 0;">Rooms &amp; Shift Layout</h4>
-        <div class="subbox row">
-          <strong class="small">Override:</strong>
-          <select id="stOvRoom" style="flex:1;min-width:200px;"><option value="">Pick Room for Override</option></select>
-          <button type="button" id="stResetOvBtn" class="warn">Reset Override</button>
-        </div>
-        <form id="stRoomForm" class="subbox">
-          <input id="stRoomId" type="hidden" />
-          <div class="row" style="margin-bottom:8px;">
-            <input id="stRoomName" placeholder="Room Identifier (e.g. Room No. 26)" required style="flex:1;min-width:180px;" />
-            <label class="small fw-bold">Rows:
-              <input id="stRowsCount" type="number" min="1" max="12" value="4" style="width:74px;" />
-            </label>
-            <button type="submit" id="stSaveMasterRoomBtn">Save Master Room</button>
-            <button type="button" id="stSaveShiftRoomBtn" class="secondary">Save for Date &amp; Shift</button>
-            <button type="button" id="stClearRoomBtn" class="ghost">Clear</button>
-          </div>
-          <div id="stRowInputs" class="seat-rows-box"></div>
-        </form>
-        <div id="stRoomsList" class="seat-room-list"></div>
-      </div>
+    <form id="memoForm" class="subbox row" style="margin-bottom:10px;">
+      <input id="memoQpid" placeholder="QPID / Paper Code" required style="width:150px;" />
+      <input id="memoRoom" placeholder="Room (e.g. Room No. 26)" style="width:170px;" />
+      <input id="memoPresent" type="number" min="0" placeholder="Present" style="width:100px;" />
+      <input id="memoAbsentRolls" placeholder="Absent Roll Nos (comma separated)" style="flex:1;min-width:220px;" />
+      <input id="memoSheets" type="number" min="0" placeholder="Answer Sheets" style="width:130px;" />
+      <button type="submit" id="memoSaveBtn">Save Memo</button>
+    </form>
 
-      <div class="seat-panel">
-        <h4 style="margin:0 0 8px 0;">Seating Plan Generation</h4>
-        <div class="row">
-          <select id="spRoomSelect" style="flex:1;min-width:220px;"></select>
-          <select id="spCopies" style="width:120px;">
-            <option value="1">1 Copy</option>
-            <option value="2" selected>2 Copies</option>
-            <option value="3">3 Copies</option>
-            <option value="4">4 Copies</option>
-            <option value="5">5 Copies</option>
-          </select>
-          <button type="button" id="spAddRoomBtn" class="secondary">+ Add Room to Rough Plan</button>
-          <button type="button" id="spClearBtn" class="ghost">Clear All Rooms</button>
-        </div>
-        <div id="spRoomMeta" class="small" style="margin-top:8px;color:#475569;"></div>
-
-        <div class="row" style="margin-top:10px;justify-content:space-between;">
-          <div class="row">
-            <span class="badge badge-base" id="spTotalBadge">Loaded: 0</span>
-            <span class="badge badge-ov" id="spRemBadge">Remaining: 0</span>
-          </div>
-          <div class="row">
-            <select id="spOrient">
-              <option value="portrait">A4 Portrait</option>
-              <option value="landscape">A4 Landscape</option>
-            </select>
-            <button type="button" id="spPrintBtn">Print / Save PDF</button>
-            <button type="button" id="spExcelBtn" class="secondary">Download Excel (.xlsx)</button>
-          </div>
-        </div>
-
-        <div id="spCodeOrderBox" class="subbox hidden" style="margin-top:10px;">
-          <div class="row" style="justify-content:space-between;">
-            <strong class="small">Paper Code Seating Order (Series Safe)</strong>
-            <button type="button" id="spResetOrderBtn" class="ghost">Reset Default Order</button>
-          </div>
-          <div id="spCodeOrderList" class="code-order-grid"></div>
-          <div id="spCodeOrderPreview" class="small" style="margin-top:6px;color:#334155;"></div>
-        </div>
-
-        <div id="spCopiesList" class="row" style="margin-top:10px;"></div>
-      </div>
+    <div class="subbox" style="margin-bottom:10px;">
+      <strong>Day Strength Summary:</strong>
+      <span id="memoStrengthText" class="small">Loading...</span>
     </div>
 
-    <div class="seat-preview">
-      <div class="row" style="justify-content:space-between;margin-bottom:8px;">
-        <strong>Seating Plan Print Preview</strong>
-        <span class="small" id="spSummaryText">0 rooms allocated</span>
-      </div>
-      <div id="spPreviewArea"></div>
-    </div>
+    <div id="memoListBox"></div>
   `;
 
-  const setErr = (m) => { container.querySelector("#seatErr").textContent = m || ""; if (m) container.querySelector("#seatOk").textContent = ""; };
-  const setOk = (m) => { container.querySelector("#seatOk").textContent = m || ""; if (m) container.querySelector("#seatErr").textContent = ""; };
+  const setErr = (m) => { container.querySelector("#memoErr").textContent = m || ""; if (m) container.querySelector("#memoOk").textContent = ""; };
+  const setOk = (m) => { container.querySelector("#memoOk").textContent = m || ""; if (m) container.querySelector("#memoErr").textContent = ""; };
 
-  const dateEl = container.querySelector("#seatDateInput");
-  const shiftEl = container.querySelector("#seatShiftInput");
-  const loadBtn = container.querySelector("#seatLoadBtn");
-  const ovRoomEl = container.querySelector("#stOvRoom");
-  const rowsCountEl = container.querySelector("#stRowsCount");
-  const rowInputsEl = container.querySelector("#stRowInputs");
-
-  function renderRowInputs(existing = [7, 7, 7, 7]) {
-    const count = Math.max(1, Math.min(12, Number(rowsCountEl.value) || existing.length || 4));
-    rowsCountEl.value = count;
-    rowInputsEl.innerHTML = Array.from({ length: count }, (_, i) => {
-      const val = existing[i] !== undefined ? existing[i] : 7;
-      return `<label class="small fw-bold">R${i + 1}: <input type="number" min="0" class="st-row-cap" value="${esc(val)}" style="width:68px;" /></label>`;
-    }).join("");
-  }
-
-  function readRowInputs() {
-    return Array.from(rowInputsEl.querySelectorAll(".st-row-cap")).map((el) => Math.max(0, Number(el.value) || 0));
-  }
-
-  function getEffectiveRooms() {
-    return masterRooms.map((b) => {
-      const ov = shiftOverrides[b.id];
-      const rows = ov ? normalizeRows(ov.rows ?? ov.Row ?? b.rows) : b.rows;
-      const capacity = ov ? Number(ov.capacity ?? ov.Capacity ?? rowsCapacity(rows)) : b.capacity;
-      return { id: b.id, roomName: b.roomName, capacity, rows, isOverride: Boolean(ov) };
-    });
-  }
-
-  function findRoomConfig(rName) {
-    const eff = getEffectiveRooms();
-    return eff.find((r) => r.roomName === rName) || eff.find((r) => normRoomKey(r.roomName) === normRoomKey(rName)) || null;
-  }
-
-  function fillRoomForm(roomId) {
-    const base = masterRooms.find((r) => r.id === roomId);
-    if (!base) return;
-    const ov = shiftOverrides[roomId];
-    const rows = ov ? normalizeRows(ov.rows ?? ov.Row ?? base.rows) : base.rows;
-    container.querySelector("#stRoomId").value = base.id;
-    container.querySelector("#stRoomName").value = base.roomName;
-    rowsCountEl.value = rows.length || 4;
-    renderRowInputs(rows);
-    ovRoomEl.value = base.id;
-  }
-
-  function renderRooms() {
-    onCounts?.({ rooms: masterRooms.length });
-    const eff = getEffectiveRooms();
-    const curOv = ovRoomEl.value;
-    ovRoomEl.innerHTML = `<option value="">Pick Room for Override</option>` +
-      masterRooms.map((r) => `<option value="${esc(r.id)}">${esc(r.roomName)}</option>`).join("");
-    if (masterRooms.some((r) => r.id === curOv)) ovRoomEl.value = curOv;
-
-    const listEl = container.querySelector("#stRoomsList");
-    if (!eff.length) {
-      listEl.innerHTML = `<div class="small" style="padding:10px;color:#64748b;">No rooms configured.</div>`;
-    } else {
-      listEl.innerHTML = `<table><thead><tr><th>Room</th><th>Cap</th><th>Rows</th><th>Status</th><th>Actions</th></tr></thead><tbody>${
-        eff.map((r, i) => `
-          <tr>
-            <td><b>${esc(r.roomName)}</b></td>
-            <td><b>${esc(r.capacity)}</b></td>
-            <td>${esc(JSON.stringify(r.rows))}</td>
-            <td>${r.isOverride ? '<span class="badge badge-ov">Override</span>' : '<span class="badge badge-base">Master</span>'}</td>
-            <td>
-              <button type="button" class="ghost rm-mv" data-i="${i}" data-d="-1">▲</button>
-              <button type="button" class="ghost rm-mv" data-i="${i}" data-d="1">▼</button>
-              <button type="button" class="ghost rm-ed" data-id="${esc(r.id)}">Edit</button>
-              <button type="button" class="ghost rm-dl" data-id="${esc(r.id)}">Del</button>
-            </td>
-          </tr>
-        `).join("")
-      }</tbody></table>`;
-
-      listEl.querySelectorAll(".rm-ed").forEach((b) => b.addEventListener("click", () => fillRoomForm(b.dataset.id)));
-      listEl.querySelectorAll(".rm-dl").forEach((b) => b.addEventListener("click", async () => {
-        if (isLocked) return setErr("Module locked hai.");
-        if (!confirm("Delete room?")) return;
-        await deleteMasterRoom(b.dataset.id);
-        setOk("Room deleted.");
-      }));
-      listEl.querySelectorAll(".rm-mv").forEach((b) => b.addEventListener("click", async () => {
-        if (isLocked) return setErr("Module locked hai.");
-        const i = Number(b.dataset.i), t = i + Number(b.dataset.d);
-        if (t < 0 || t >= masterRooms.length) return;
-        const copy = masterRooms.slice();
-        [copy[i], copy[t]] = [copy[t], copy[i]];
-        await reorderMasterRooms(copy, username);
-        setOk("Room order updated.");
-      }));
-    }
-
-    const sel = container.querySelector("#spRoomSelect");
-    const prev = sel.value;
-    sel.innerHTML = eff.length
-      ? eff.map((r) => `<option value="${esc(r.roomName)}">${esc(r.roomName)} (${esc(r.capacity)} seats)</option>`).join("")
-      : `<option value="">Add Room Above First</option>`;
-    if (prev && eff.some((r) => r.roomName === prev)) sel.value = prev;
-    const rm = findRoomConfig(sel.value);
-    container.querySelector("#spRoomMeta").textContent = rm
-      ? `Selected: ${formatRoomTitle(rm.roomName)} | Capacity: ${rm.capacity} | Rows: [${(rm.rows || []).join(", ")}]` : "";
-  }
-
-  function rebuildPending(keepCustom = true) {
-    const seated = new Set(seatingRecords.map((r) => seatPairKey(r.roll, r.code)));
-    const indexed = [];
-    dayStudents.forEach((st, idx) => {
-      if (!seated.has(seatPairKey(st.roll, st.code))) indexed.push({ st, idx });
-    });
-
-    const curFrame = makeFrameKey(activeDate, activeShift);
-    if (customOrderFrameKey !== curFrame) {
-      customOrderFrameKey = curFrame;
-      customOrderActive = false;
-      customCodeOrder = [];
-    }
-
-    if (keepCustom && customOrderActive && customCodeOrder.length) {
-      const rank = new Map(customCodeOrder.map((c, i) => [cleanCode(c), i]));
-      indexed.sort(
-        (a, b) =>
-          (rank.get(a.st.code) ?? 999999) - (rank.get(b.st.code) ?? 999999) ||
-          String(a.st.roll).localeCompare(String(b.st.roll), undefined, { numeric: true }) ||
-          a.idx - b.idx
-      );
-    } else {
-      indexed.sort(
-        (a, b) =>
-          String(a.st.roll).localeCompare(String(b.st.roll), undefined, { numeric: true }) ||
-          a.st.code.localeCompare(b.st.code)
-      );
-    }
-
-    pendingStudents = indexed.map((x) => x.st);
-    container.querySelector("#spTotalBadge").textContent = `Loaded: ${dayStudents.length}`;
-    container.querySelector("#spRemBadge").textContent = `Remaining: ${pendingStudents.length}`;
-    renderCodeOrderPanel();
-  }
-
-  function renderCodeOrderPanel() {
-    const box = container.querySelector("#spCodeOrderBox");
-    const listEl = container.querySelector("#spCodeOrderList");
-    const prevEl = container.querySelector("#spCodeOrderPreview");
-    const meta = new Map();
-    pendingStudents.forEach((st) => {
-      const cur = meta.get(st.code) || { code: st.code, count: 0, course: st.course, sem: st.sem, subject: st.subject };
-      cur.count += 1;
-      meta.set(st.code, cur);
-    });
-    const codes = [...meta.keys()];
-    if (!codes.length) { box.classList.add("hidden"); return; }
-    box.classList.remove("hidden");
-
-    const ordered = customCodeOrder.filter((c) => meta.has(c));
-    codes.forEach((c) => { if (!ordered.includes(c)) ordered.push(c); });
-    customCodeOrder = ordered;
-
-    listEl.innerHTML = customCodeOrder.map((code, i) => {
-      const info = meta.get(code);
-      return `
-        <div class="code-order-card">
-          <div>
-            <b>QPID ${esc(code)}</b> <span class="badge badge-base">${info.count} Left</span>
-            <div class="small" style="color:#64748b;">${esc(info.course || "-")} (Sem ${esc(info.sem || "-")})</div>
-          </div>
-          <div class="row">
-            <button type="button" class="ghost co-mv" data-i="${i}" data-d="-1" ${isLocked || i === 0 ? "disabled" : ""}>▲</button>
-            <button type="button" class="ghost co-mv" data-i="${i}" data-d="1" ${isLocked || i === customCodeOrder.length - 1 ? "disabled" : ""}>▼</button>
-          </div>
-        </div>
-      `;
-    }).join("");
-
-    listEl.querySelectorAll(".co-mv").forEach((b) => b.addEventListener("click", () => {
-      if (isLocked) return setErr("Module locked hai.");
-      const i = Number(b.dataset.i), t = i + Number(b.dataset.d);
-      if (t < 0 || t >= customCodeOrder.length) return;
-      [customCodeOrder[i], customCodeOrder[t]] = [customCodeOrder[t], customCodeOrder[i]];
-      customOrderActive = true;
-      rebuildPending(true);
-      setOk("Paper code seating order updated.");
-    }));
-
-    prevEl.textContent = "Next Queue: " + customCodeOrder.map((c) => `${c} (${meta.get(c).count})`).join(" → ");
-  }
-
-  function buildRoomSheetHtml(rName, recs) {
-    const prof = window.mduPortal?.getProfile?.() || {};
-    const college = (prof.collegeName || "GOVT. COLLEGE SAMPLA").toUpperCase();
-    const centre = prof.centreCode || "819";
-    const roomObj = findRoomConfig(rName);
-
-    const orderedRecs = [...recs].sort(
-      (a, b) => (Number(a.row) || 1) - (Number(b.row) || 1) || (Number(a.bench) || 1) - (Number(b.bench) || 1)
-    );
-
-    const paperSummary = new Map();
-    const byRow = new Map();
-    let maxRow = roomObj?.rows?.length || 4;
-
-    orderedRecs.forEach((st) => {
-      const meta = studentLookup.byRollCode.get(seatPairKey(st.roll, st.code)) || studentLookup.byCode.get(st.code) || {};
-      const course = st.course || meta.course || "-";
-      const sem = st.sem || meta.sem || "-";
-      const subject = st.subject || meta.subject || "-";
-      const key = `${course}_${sem}_${st.code}`;
-      const p = paperSummary.get(key) || { course, sem, subject, code: st.code, count: 0 };
-      p.count += 1;
-      paperSummary.set(key, p);
-
-      const rIdx = Math.max(1, Number(st.row) || 1);
-      maxRow = Math.max(maxRow, rIdx);
-      if (!byRow.has(rIdx)) byRow.set(rIdx, []);
-      byRow.get(rIdx).push(st);
-    });
-
-    const summaryHtml = [...paperSummary.values()]
-      .map((p) => `<div class="seating-code-row"><b>${esc(p.course)}</b> (Sem ${esc(p.sem)}) • <b>${esc(p.code)} (${p.count})</b> - ${esc(p.subject)}</div>`)
-      .join("");
-
-    const colsHtml = Array.from({ length: maxRow }, (_, i) => {
-      const rNo = i + 1;
-      const list = byRow.get(rNo) || [];
-      const itemsHtml = list
-        .map((st) => `<div class="seating-col-item"><b>${esc(st.roll)}</b> (${esc(st.code)})</div>`)
-        .join("");
-      return `
-        <div class="seating-col">
-          <div class="seating-col-hdr">Row ${rNo} (Roll - Code)</div>
-          ${itemsHtml}
-        </div>
-      `;
-    }).join("");
-
-    return `
-      <div class="seating-page-sheet">
-        <div class="seating-sheet-hdr">
-          <div class="seating-hdr-left">${esc(formatRoomTitle(rName))} | Total Strength: ${orderedRecs.length}</div>
-          <div class="seating-hdr-center">${esc(college)} (${esc(centre)})</div>
-          <div class="seating-hdr-right">Date: ${esc(fmtDate(activeDate))} | ${esc(activeShift)}</div>
-        </div>
-        <div class="seating-code-line">${summaryHtml}</div>
-        <div class="seating-cols-grid" style="grid-template-columns:repeat(${maxRow},minmax(0,1fr));">${colsHtml}</div>
-      </div>
-    `;
-  }
-
-  function renderPreview() {
-    const byRoom = {};
-    seatingRecords.forEach((r) => {
-      if (!byRoom[r.room]) byRoom[r.room] = [];
-      byRoom[r.room].push(r);
-    });
-    const sortedRooms = Object.keys(byRoom).sort((a, b) => {
-      const na = parseInt(String(a).replace(/\D+/g, ""), 10) || 0;
-      const nb = parseInt(String(b).replace(/\D+/g, ""), 10) || 0;
-      return na - nb || String(a).localeCompare(String(b));
-    });
-
-    const defCopies = Number(container.querySelector("#spCopies").value) || 2;
-    roomSingleHtmlMap = {};
-    sortedRooms.forEach((rName) => {
-      roomSingleHtmlMap[rName] = buildRoomSheetHtml(rName, byRoom[rName]);
-      if (!roomCopiesMap[rName]) roomCopiesMap[rName] = defCopies;
-    });
-
-    builtHtml = Object.values(roomSingleHtmlMap).join("");
-    container.querySelector("#spPreviewArea").innerHTML = builtHtml || `<p style="color:#64748b;">Koi room seating plan mein add nahi hai.</p>`;
-    container.querySelector("#spSummaryText").textContent =
-      `${Object.keys(roomSingleHtmlMap).length} rooms (${seatingRecords.length} seats) • Source: ${planSource}`;
-
-    const savedBadge = container.querySelector("#seatSavedBadge");
-    if (seatingRecords.length) {
-      savedBadge.className = "badge badge-base";
-      savedBadge.textContent = isLocked ? `Saved & Locked (${seatingRecords.length})` : `Saved (${seatingRecords.length})`;
-    } else {
-      savedBadge.className = "badge badge-ov";
-      savedBadge.textContent = "No Plan";
-    }
-
-    container.querySelector("#spCopiesList").innerHTML = Object.keys(roomSingleHtmlMap).map((rName) => `
-      <span class="badge badge-base">
-        ${esc(formatRoomTitle(rName))} (${byRoom[rName].length})
-        <select class="sp-copy-sel" data-room="${esc(rName)}" style="padding:2px 4px;font-size:11px;margin-left:4px;">
-          ${[1, 2, 3, 4, 5].map((n) => `<option value="${n}" ${(roomCopiesMap[rName] || 2) === n ? "selected" : ""}>${n}x</option>`).join("")}
-        </select>
-        <button type="button" class="ghost sp-rm-room" data-room="${esc(rName)}" style="margin-left:4px;">×</button>
-      </span>
-    `).join("");
-
-    container.querySelectorAll(".sp-copy-sel").forEach((s) => s.addEventListener("change", () => { roomCopiesMap[s.dataset.room] = Number(s.value) || 1; }));
-    container.querySelectorAll(".sp-rm-room").forEach((b) => b.addEventListener("click", () => {
-      if (isLocked) return setErr("Module locked hai.");
-      seatingRecords = seatingRecords.filter((r) => r.room !== b.dataset.room);
-      delete roomCopiesMap[b.dataset.room];
-      rebuildPending(customOrderActive);
-      renderPreview();
-    }));
-  }
+  const dateEl = container.querySelector("#memoDateInput");
+  const shiftEl = container.querySelector("#memoShiftInput");
 
   function applyLock() {
-    const b = container.querySelector("#seatLockBadge");
+    const b = container.querySelector("#memoLockBadge");
     b.className = isLocked ? "badge badge-ov" : "badge badge-base";
     b.textContent = isLocked ? "Locked" : "Unlocked";
-    container.querySelector("#seatLockBtn").textContent = isLocked ? "Unlock Module" : "Lock Module";
-    ["#seatSaveBtn", "#spAddRoomBtn", "#spClearBtn", "#stSaveMasterRoomBtn", "#stSaveShiftRoomBtn", "#stResetOvBtn"]
-      .forEach((sel) => { container.querySelector(sel).disabled = isLocked; });
-    renderCodeOrderPanel();
-    renderPreview();
+    container.querySelector("#memoLockBtn").textContent = isLocked ? "Unlock Memo" : "Lock Memo";
+    container.querySelector("#memoSaveBtn").disabled = isLocked;
   }
 
-  async function syncLocksForActiveFrame(seq) {
+  function renderMemos() {
+    const fk = makeFrameKey(activeDate, activeShift).toLowerCase();
+    const filtered = memos.filter((m) => {
+      const mFk = makeFrameKey(m.date || m.Date, m.shift || m.Shift).toLowerCase();
+      return mFk === fk;
+    });
+
+    const box = container.querySelector("#memoListBox");
+    if (!filtered.length) {
+      box.innerHTML = `<small>No memos saved for ${esc(fmtDate(activeDate))} (${esc(activeShift)}).</small>`;
+      return;
+    }
+
+    box.innerHTML = `<table><thead><tr><th>QPID</th><th>Room</th><th>Present</th><th>Absent Rolls</th><th>Sheets</th><th>Saved At</th></tr></thead><tbody>${
+      filtered.map((m) => `
+        <tr>
+          <td><b>${esc(cleanCode(m.paperCode || m["Paper Code"] || ""))}</b></td>
+          <td>${esc(m.room || m.RoomNo || "-")}</td>
+          <td>${esc(m.present ?? 0)}</td>
+          <td>${esc(m.absentRolls || "-")}</td>
+          <td>${esc(m.sheets ?? 0)}</td>
+          <td>${esc(String(m.updatedAt || "").slice(0, 19).replace("T", " "))}</td>
+        </tr>
+      `).join("")
+    }</tbody></table>`;
+  }
+
+  async function syncLocks() {
     if (lastLocksRaw) {
-      isLocked = extractSeatingLock(lastLocksRaw, activeDate, activeShift);
+      isLocked = extractMemoLock(lastLocksRaw, activeDate, activeShift);
       applyLock();
     }
     try {
       const code = await getMyCentreCode();
       const snap = await get(ref(rtdb, `centers/${code}/locks`));
-      if (destroyed || (seq !== undefined && seq !== loadSeq)) return;
-      const raw = snap.exists() ? snap.val() : null;
-      lastLocksRaw = raw;
-      isLocked = extractSeatingLock(raw, activeDate, activeShift);
+      if (destroyed) return;
+      lastLocksRaw = snap.exists() ? snap.val() : null;
+      isLocked = extractMemoLock(lastLocksRaw, activeDate, activeShift);
       applyLock();
     } catch (_) {}
   }
 
-  async function bindFrame() {
+  async function loadFrameData() {
     const seq = ++loadSeq;
     dateEl.value = activeDate;
     shiftEl.value = activeShift;
-    container.querySelector("#seatFrameBadge").textContent = `${fmtDate(activeDate)} (${activeShift})`;
-    loadBtn.disabled = true;
-    loadBtn.textContent = "Loading...";
+    container.querySelector("#memoFrameBadge").textContent = `${fmtDate(activeDate)} (${activeShift})`;
 
     try {
       const dayData = await loadExamDayStudents(activeDate, activeShift, username);
       if (destroyed || seq !== loadSeq) return;
       dayStudents = dayData.students || [];
-      studentLookup = { byRollCode: dayData.byRollCode, byCode: dayData.byCode };
       onCounts?.({ students: dayStudents.length });
 
-      const saved = await loadSavedSeatingState(activeDate, activeShift, username, studentLookup);
+      const lookup = { byRollCode: dayData.byRollCode, byCode: dayData.byCode };
+      const saved = await loadSavedSeatingState(activeDate, activeShift, username, lookup);
       if (destroyed || seq !== loadSeq) return;
       seatingRecords = saved.records || [];
-      roomCopiesMap = saved.roomCopiesMap || {};
-      planSource = saved.source || "None";
 
-      await syncLocksForActiveFrame(seq);
-      rebuildPending(false);
-      renderPreview();
+      const byCode = new Map();
+      dayStudents.forEach((s) => byCode.set(s.code, (byCode.get(s.code) || 0) + 1));
+      const summary = [...byCode.entries()].map(([c, n]) => `${c} (${n})`).join(", ");
+      container.querySelector("#memoStrengthText").textContent =
+        summary ? `${dayStudents.length} students | Seated: ${seatingRecords.length} | QPIDs: ${summary}` : "No scheduled students for this frame.";
+
+      await syncLocks();
+      renderMemos();
     } catch (e) {
-      if (!destroyed && seq === loadSeq) setErr(e.message || "Load failed.");
-    } finally {
-      if (!destroyed && seq === loadSeq) { loadBtn.disabled = false; loadBtn.textContent = "Load Data"; }
+      if (!destroyed && seq === loadSeq) setErr(e.message || "Failed to load memo data.");
     }
-
-    unsubOverrides?.();
-    unsubOverrides = subscribeShiftRoomOverrides(activeDate, activeShift, (ov) => {
-      if (destroyed || seq !== loadSeq) return;
-      shiftOverrides = ov || {};
-      renderRooms();
-      renderPreview();
-    });
   }
 
-  loadBtn.addEventListener("click", () => {
+  container.querySelector("#memoLoadBtn").addEventListener("click", () => {
     activeDate = normDateISO(dateEl.value) || activeDate;
     activeShift = normShift(shiftEl.value || activeShift);
-    bindFrame();
+    loadFrameData();
   });
 
-  rowsCountEl.addEventListener("change", () => renderRowInputs(readRowInputs()));
-  ovRoomEl.addEventListener("change", () => ovRoomEl.value && fillRoomForm(ovRoomEl.value));
-  container.querySelector("#stClearRoomBtn").addEventListener("click", () => {
-    container.querySelector("#stRoomForm").reset();
-    container.querySelector("#stRoomId").value = "";
-    renderRowInputs([7, 7, 7, 7]);
+  container.querySelector("#memoLockBtn").addEventListener("click", async () => {
+    await saveFrameModuleLock(activeDate, activeShift, "memo", !isLocked, username);
+    await syncLocks();
   });
 
-  container.querySelector("#stRoomForm").addEventListener("submit", async (e) => {
+  container.querySelector("#memoForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (isLocked) return setErr("Module locked hai.");
-    const rows = readRowInputs();
-    await saveMasterRoom({ id: container.querySelector("#stRoomId").value, roomName: container.querySelector("#stRoomName").value, capacity: rowsCapacity(rows), rows, username });
-    setOk("Master room saved.");
-  });
-
-  container.querySelector("#stSaveShiftRoomBtn").addEventListener("click", async () => {
-    if (isLocked) return setErr("Module locked hai.");
-    const id = container.querySelector("#stRoomId").value || ovRoomEl.value;
-    if (!id) return setErr("Select a room first.");
-    const rows = readRowInputs();
-    await saveShiftRoomOverride({ date: activeDate, shift: activeShift, roomId: id, capacity: rowsCapacity(rows), rows, username });
-    setOk("Shift override saved.");
-  });
-
-  container.querySelector("#stResetOvBtn").addEventListener("click", async () => {
-    if (isLocked) return setErr("Module locked hai.");
-    const id = container.querySelector("#stRoomId").value || ovRoomEl.value;
-    if (!id) return setErr("Select a room first.");
-    await resetShiftRoomOverride(activeDate, activeShift, id);
-    fillRoomForm(id);
-    setOk("Shift override reset.");
-  });
-
-  container.querySelector("#spRoomSelect").addEventListener("change", renderRooms);
-  container.querySelector("#spResetOrderBtn").addEventListener("click", () => {
-    if (isLocked) return setErr("Module locked hai.");
-    customOrderActive = false;
-    rebuildPending(false);
-  });
-
-  container.querySelector("#spAddRoomBtn").addEventListener("click", () => {
-    if (isLocked) return setErr("Module locked hai.");
-    const rName = container.querySelector("#spRoomSelect").value;
-    const room = findRoomConfig(rName);
-    if (!room) return setErr("Room select karein.");
-    if (seatingRecords.some((x) => normRoomKey(x.room) === normRoomKey(rName))) return setErr(`${formatRoomTitle(rName)} already added hai.`);
-    if (!pendingStudents.length) return setErr("Remaining students 0 hain.");
-
-    const caps = room.rows?.length ? room.rows : [7, 7, 7, 7];
-    const slice = pendingStudents.splice(0, rowsCapacity(caps));
-    let idx = 0;
-    caps.forEach((cap, rIdx) => {
-      for (let bIdx = 0; bIdx < cap && idx < slice.length; bIdx++, idx++) {
-        const st = slice[idx];
-        seatingRecords.push({ roll: st.roll, code: st.code, course: st.course, sem: st.sem, subject: st.subject, room: room.roomName, row: String(rIdx + 1), bench: String(bIdx + 1) });
-      }
-    });
-    roomCopiesMap[room.roomName] = Number(container.querySelector("#spCopies").value) || 2;
-    planSource = "Draft";
-    rebuildPending(customOrderActive);
-    renderPreview();
-    setOk(`${formatRoomTitle(room.roomName)} added (${slice.length} seats).`);
-  });
-
-  container.querySelector("#spClearBtn").addEventListener("click", () => {
-    if (isLocked) return setErr("Module locked hai.");
-    seatingRecords = [];
-    roomCopiesMap = {};
-    customOrderActive = false;
-    planSource = "Cleared";
-    rebuildPending(false);
-    renderPreview();
-    setOk("All rooms cleared.");
-  });
-
-  container.querySelector("#seatSaveBtn").addEventListener("click", async () => {
-    if (isLocked) return setErr("Module locked hai.");
-    const res = await saveSeatingPlanToRTDB({ date: activeDate, shift: activeShift, username, records: seatingRecords, roomCopiesMap });
-    planSource = "seatingPlans";
-    renderPreview();
-    setOk(`Seating plan saved (${res.count} seats).`);
-  });
-
-  container.querySelector("#seatLockBtn").addEventListener("click", async () => {
-    await saveFrameModuleLock(activeDate, activeShift, "seating", !isLocked, username);
-    await syncLocksForActiveFrame();
-  });
-
-  container.querySelector("#spPrintBtn").addEventListener("click", () => {
-    const orient = container.querySelector("#spOrient").value;
-    const sheets = [];
-    Object.entries(roomSingleHtmlMap).forEach(([rName, html]) => {
-      const c = Number(roomCopiesMap[rName]) || 1;
-      for (let i = 0; i < c; i++) sheets.push(html);
-    });
-
-    const chunkSize = 3;
-    const pagesHtml = [];
-    for (let i = 0; i < sheets.length; i += chunkSize) {
-      const chunk = sheets.slice(i, i + chunkSize).join("");
-      const isLast = i + chunkSize >= sheets.length;
-      pagesHtml.push(
-        `<div class="seat-print-page" style="${isLast ? "" : "page-break-after:always;"}">${chunk}</div>`
-      );
+    if (isLocked) return setErr("Memo locked hai.");
+    try {
+      const code = await getMyCentreCode();
+      const user = String(username || getMyUsername() || "Pawan").trim();
+      const payload = {
+        username: user,
+        date: activeDate,
+        shift: activeShift,
+        paperCode: cleanCode(container.querySelector("#memoQpid").value),
+        room: container.querySelector("#memoRoom").value.trim(),
+        present: Number(container.querySelector("#memoPresent").value || 0),
+        absentRolls: container.querySelector("#memoAbsentRolls").value.trim(),
+        sheets: Number(container.querySelector("#memoSheets").value || 0),
+        updatedAt: new Date().toISOString()
+      };
+      const newRef = push(ref(rtdb, `centers/${code}/memos`));
+      await set(newRef, payload);
+      container.querySelector("#memoForm").reset();
+      setOk("Memo saved.");
+    } catch (err) {
+      setErr(err.message || "Save failed.");
     }
-
-    const w = window.open("", "_blank");
-    w.document.write(`<!DOCTYPE html><html><head><title>Seating Plan</title><style>
-      @page{size:A4 ${orient};margin:6mm;}
-      body{font-family:Arial,sans-serif;color:#000;margin:0;}
-      .seat-print-page{min-height:calc(100vh - 12mm);display:flex;flex-direction:column;justify-content:space-evenly;gap:8px;box-sizing:border-box;}
-      .seat-print-page:last-child{page-break-after:auto;}
-      .seating-page-sheet{border:1.8px solid #000;padding:8px 10px;page-break-inside:avoid;}
-      .seating-sheet-hdr{display:flex;align-items:baseline;justify-content:space-between;gap:10px;border-bottom:1.5px solid #000;padding-bottom:4px;margin-bottom:5px;}
-      .seating-hdr-left{font-size:15px;font-weight:700;white-space:nowrap;}
-      .seating-hdr-center{font-size:13px;font-weight:700;text-align:center;flex:1;}
-      .seating-hdr-right{font-size:12.5px;font-weight:700;white-space:nowrap;text-align:right;}
-      .seating-code-line{display:flex;flex-direction:column;gap:2px;font-size:12.5px;line-height:1.35;margin-bottom:6px;}
-      .seating-code-row{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-      .seating-cols-grid{display:grid;gap:12px;}
-      .seating-col-hdr{font-size:13.5px;font-weight:700;border-bottom:1.5px solid #000;padding-bottom:3px;margin-bottom:4px;text-align:center;}
-      .seating-col-item{font-size:13.5px;line-height:1.45;text-align:center;}
-      .seating-col-item b{font-size:14px;}
-    </style></head><body>${pagesHtml.join("") || builtHtml}<script>setTimeout(()=>window.print(),300)<\/script></body></html>`);
-    w.document.close();
   });
 
-  container.querySelector("#spExcelBtn").addEventListener("click", () => {
-    if (typeof window.XLSX === "undefined" || !seatingRecords.length) return;
-    const aoa = [["Room", "Row", "Bench", "Roll No", "Paper Code", "Course", "Sem", "Subject"],
-      ...seatingRecords.map((r) => [r.room, r.row, r.bench, r.roll, r.code, r.course, r.sem, r.subject])];
-    const wb = window.XLSX.utils.book_new();
-    window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(aoa), "Seating_Plan");
-    window.XLSX.writeFile(wb, `Seating_${activeDate}_${activeShift}.xlsx`);
-  });
-
-  renderRowInputs([7, 7, 7, 7]);
-  unsubRooms = subscribeRoomsMaster((list) => { if (!destroyed) { masterRooms = list || []; renderRooms(); renderPreview(); } }, username);
   unsubLocks = subscribeCenterSection("locks", (raw) => {
     if (destroyed) return;
     lastLocksRaw = raw;
-    isLocked = extractSeatingLock(raw, activeDate, activeShift);
+    isLocked = extractMemoLock(raw, activeDate, activeShift);
     applyLock();
+  });
+
+  getMyCentreCode().then((code) => {
+    if (destroyed || !code) return;
+    unsubMemos = onValue(ref(rtdb, `centers/${code}/memos`), (snap) => {
+      if (destroyed) return;
+      const val = snap.exists() ? snap.val() : {};
+      memos = Object.entries(val || {}).map(([id, item]) => ({ id, ...(item || {}) }));
+      renderMemos();
+    });
   });
 
   if (window.mduPortal?.onFrameChange) {
     unsubFrame = window.mduPortal.onFrameChange((next) => {
-      if (next.view && next.view !== "seating") return;
+      if (next.view && next.view !== "memo") return;
       activeDate = normDateISO(next.date) || activeDate;
       activeShift = normShift(next.shift || activeShift);
-      bindFrame();
+      loadFrameData();
     });
   }
 
-  bindFrame();
+  loadFrameData();
 
   return () => {
     destroyed = true;
-    [unsubRooms, unsubOverrides, unsubLocks, unsubFrame].forEach((fn) => fn?.());
+    [unsubLocks, unsubMemos, unsubFrame].forEach((fn) => fn?.());
   };
 }
