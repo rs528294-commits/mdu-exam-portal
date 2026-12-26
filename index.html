@@ -76,7 +76,7 @@
       <button class="nav-btn" data-view="bookreg">📘 8. Answer Book Register</button>
 
       <div class="side-actions">
-        <button id="openSecurityBtn" type="button" class="nav-btn" style="background:#1e293b;color:#fff;">🔐 Password &amp; OTP</button>
+        <button id="openSecurityBtn" type="button" class="nav-btn" style="background:#1e293b;color:#fff;">🔐 Email &amp; Password</button>
         <button id="logoutBtn" type="button" class="nav-btn" style="background:#7f1d1d;color:#fff;">🚪 Logout</button>
       </div>
     </aside>
@@ -110,34 +110,29 @@
     </main>
   </div>
 
-  <!-- Password Update + Mandatory Email + Mobile OTP Modal -->
+  <!-- Update Email & Password Modal (Email-First Flow) -->
   <div id="securityModal" class="modal-backdrop hidden">
     <div class="modal-card">
       <div class="row" style="justify-content:space-between;margin-bottom:10px;">
-        <h3 style="margin:0;">🔐 Update Password, Email &amp; Mobile OTP</h3>
+        <h3 style="margin:0;">🔐 Update Email &amp; Password</h3>
         <button type="button" id="closeSecurityBtn" class="ghost">✕</button>
       </div>
 
       <div class="subbox">
-        <strong class="small">Step 1: Mandatory Email &amp; Mobile OTP Verification</strong>
+        <strong class="small">Step 1: Update &amp; Verify Email (Mandatory)</strong>
         <div class="row" style="margin-top:6px;">
-          <input id="secEmail" type="email" placeholder="Mandatory Email (required)" required style="width:100%;" />
-          <input id="secPhone" type="tel" placeholder="+91XXXXXXXXXX" style="flex:1;min-width:170px;" />
-          <button type="button" id="sendOtpBtn" class="secondary">Send OTP</button>
-        </div>
-        <div id="recaptcha-otp-container" style="margin-top:8px;"></div>
-        <div class="row" style="margin-top:6px;">
-          <input id="secOtp" type="text" placeholder="Enter 6-digit OTP" style="flex:1;" />
-          <button type="button" id="verifyOtpBtn" class="warn">Verify OTP &amp; Save Phone</button>
+          <input id="secEmail" type="email" placeholder="Enter new email (mandatory)" required style="width:100%;" />
+          <button type="button" id="saveEmailBtn" class="secondary" style="width:100%;">Update Email</button>
         </div>
       </div>
 
       <div class="subbox">
-        <strong class="small">Step 2: Change Password (OTP Verified Required)</strong>
+        <strong class="small">Step 2: Update Password (Email Update Ke Baad Enable)</strong>
         <div class="row" style="margin-top:6px;">
-          <input id="secNewPass" type="password" placeholder="New Password (min 6 chars)" style="width:100%;" />
-          <input id="secConfirmPass" type="password" placeholder="Confirm New Password" style="width:100%;" />
+          <input id="secNewPass" type="password" placeholder="New Password (min 6 chars)" style="width:100%;" disabled />
+          <input id="secConfirmPass" type="password" placeholder="Confirm New Password" style="width:100%;" disabled />
           <button type="button" id="savePassBtn" style="width:100%;" disabled>Update Password</button>
+          <button type="button" id="sendResetMailBtn" class="ghost" style="width:100%;" disabled>Send Password Reset Link to Email</button>
         </div>
       </div>
 
@@ -170,7 +165,7 @@
     let activeController = null;
     const pageFrames = {};
     const frameListeners = new Set();
-    let otpVerifiedForSession = false;
+    let emailUpdatedForSession = false;
 
     const getPageFrame = (view = activeView) => pageFrames[view] || { date: todayISO, shift: "Morning" };
 
@@ -282,67 +277,88 @@
       btn.addEventListener("click", () => openView(btn.dataset.view))
     );
 
-    // Security modal handlers (wire real Firebase Auth Phone/Email methods in auth.service.js)
+    // Email-first Security Modal handlers
     const secModal = document.getElementById("securityModal");
+    const secEmailEl = document.getElementById("secEmail");
+    const secNewPassEl = document.getElementById("secNewPass");
+    const secConfirmPassEl = document.getElementById("secConfirmPass");
+    const savePassBtn = document.getElementById("savePassBtn");
+    const sendResetMailBtn = document.getElementById("sendResetMailBtn");
+
+    function syncPasswordControls() {
+      const enabled = emailUpdatedForSession && Boolean(secEmailEl.value.trim());
+      secNewPassEl.disabled = !enabled;
+      secConfirmPassEl.disabled = !enabled;
+      savePassBtn.disabled = !enabled;
+      sendResetMailBtn.disabled = !enabled;
+    }
+
     document.getElementById("openSecurityBtn").addEventListener("click", () => {
-      document.getElementById("secEmail").value = activeProfile?.email || "";
-      document.getElementById("secPhone").value = activeProfile?.phone || "";
+      secEmailEl.value = activeProfile?.email || "";
+      secNewPassEl.value = "";
+      secConfirmPassEl.value = "";
+      emailUpdatedForSession = false;
+      syncPasswordControls();
       document.getElementById("secMsg").textContent = "";
       document.getElementById("secErr").textContent = "";
       secModal.classList.remove("hidden");
     });
     document.getElementById("closeSecurityBtn").addEventListener("click", () => secModal.classList.add("hidden"));
 
-    document.getElementById("sendOtpBtn").addEventListener("click", async () => {
-      const email = document.getElementById("secEmail").value.trim();
-      const phone = document.getElementById("secPhone").value.trim();
+    secEmailEl.addEventListener("input", () => {
+      emailUpdatedForSession = false;
+      syncPasswordControls();
+    });
+
+    document.getElementById("saveEmailBtn").addEventListener("click", async () => {
+      const email = secEmailEl.value.trim();
       document.getElementById("secErr").textContent = "";
       if (!email) return (document.getElementById("secErr").textContent = "Email mandatory hai.");
-      if (!/^\+\d{10,15}$/.test(phone)) return (document.getElementById("secErr").textContent = "Phone +91XXXXXXXXXX format mein dalein.");
-      if (typeof window.mduPortal?.sendPhoneOtp !== "function") {
-        return (document.getElementById("secErr").textContent = "Firebase Phone Auth hook (window.mduPortal.sendPhoneOtp) connect karein.");
+      if (typeof window.mduPortal?.updateAccountEmail !== "function") {
+        return (document.getElementById("secErr").textContent = "Email update hook connect nahi hai.");
       }
       try {
-        await window.mduPortal.sendPhoneOtp(phone, "recaptcha-otp-container");
-        document.getElementById("secMsg").textContent = "OTP bhej diya gaya hai.";
+        const res = await window.mduPortal.updateAccountEmail(email);
+        activeProfile = { ...(activeProfile || {}), email: res.email };
+        emailUpdatedForSession = true;
+        syncPasswordControls();
+        document.getElementById("secMsg").textContent = res.verificationSent
+          ? "Verification link bhej diya gaya hai. Email update ke baad ab password update kar sakte hain."
+          : "Email save ho gaya. Ab password update kar sakte hain.";
       } catch (err) {
-        document.getElementById("secErr").textContent = err.message || "OTP send failed.";
+        document.getElementById("secErr").textContent = err.message || "Email update failed.";
       }
     });
 
-    document.getElementById("verifyOtpBtn").addEventListener("click", async () => {
-      const otp = document.getElementById("secOtp").value.trim();
-      const email = document.getElementById("secEmail").value.trim();
-      const phone = document.getElementById("secPhone").value.trim();
+    savePassBtn.addEventListener("click", async () => {
+      const p1 = secNewPassEl.value;
+      const p2 = secConfirmPassEl.value;
       document.getElementById("secErr").textContent = "";
-      if (!otp) return (document.getElementById("secErr").textContent = "6-digit OTP dalein.");
-      if (typeof window.mduPortal?.verifyPhoneOtpAndSave !== "function") {
-        return (document.getElementById("secErr").textContent = "Firebase OTP verify hook connect karein.");
-      }
-      try {
-        await window.mduPortal.verifyPhoneOtpAndSave(otp, { email, phone });
-        otpVerifiedForSession = true;
-        document.getElementById("savePassBtn").disabled = false;
-        document.getElementById("secMsg").textContent = "OTP verified! Email & Phone update ho gaye.";
-      } catch (err) {
-        document.getElementById("secErr").textContent = err.message || "OTP verification failed.";
-      }
-    });
-
-    document.getElementById("savePassBtn").addEventListener("click", async () => {
-      const p1 = document.getElementById("secNewPass").value;
-      const p2 = document.getElementById("secConfirmPass").value;
-      document.getElementById("secErr").textContent = "";
-      if (!otpVerifiedForSession) return (document.getElementById("secErr").textContent = "Pehle Mobile OTP verify karein.");
+      if (!emailUpdatedForSession) return (document.getElementById("secErr").textContent = "Pehle Step 1 mein Email update karein.");
       if (p1.length < 6 || p1 !== p2) return (document.getElementById("secErr").textContent = "Password min 6 chars aur dono match hone chahiye.");
       if (typeof window.mduPortal?.updateAccountPassword !== "function") {
-        return (document.getElementById("secErr").textContent = "Password update hook connect karein.");
+        return (document.getElementById("secErr").textContent = "Password update hook connect nahi hai.");
       }
       try {
         await window.mduPortal.updateAccountPassword(p1);
         document.getElementById("secMsg").textContent = "Password successfully update ho gaya.";
       } catch (err) {
         document.getElementById("secErr").textContent = err.message || "Password update failed.";
+      }
+    });
+
+    sendResetMailBtn.addEventListener("click", async () => {
+      const email = secEmailEl.value.trim();
+      document.getElementById("secErr").textContent = "";
+      if (!emailUpdatedForSession) return (document.getElementById("secErr").textContent = "Pehle Step 1 mein Email update karein.");
+      if (typeof window.mduPortal?.sendPasswordReset !== "function") {
+        return (document.getElementById("secErr").textContent = "Password reset hook connect nahi hai.");
+      }
+      try {
+        await window.mduPortal.sendPasswordReset(email);
+        document.getElementById("secMsg").textContent = `Password reset link ${email} par bhej diya gaya hai.`;
+      } catch (err) {
+        document.getElementById("secErr").textContent = err.message || "Reset mail bhejne mein error aaya.";
       }
     });
 
@@ -357,7 +373,7 @@
     });
 
     document.getElementById("logoutBtn").addEventListener("click", async () => {
-      otpVerifiedForSession = false;
+      emailUpdatedForSession = false;
       if (unmountActive) { unmountActive(); unmountActive = null; }
       activeController = null;
       await logoutCenter();
