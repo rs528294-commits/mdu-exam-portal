@@ -7,7 +7,6 @@ import {
   normDateISO,
   normShift,
   isTruthy,
-  makeFrameKey,
   normUser
 } from "../services/center-db.service.js";
 import { saveFrameModuleLock } from "../services/master-control.service.js";
@@ -101,7 +100,12 @@ function extractBillingLock(raw, dateStr, shiftStr) {
   return Object.values(raw).some((item) => {
     if (!item || typeof item !== "object") return false;
     const mod = String(item.ModuleKey ?? item.moduleKey ?? "").trim().toLowerCase();
-    return mod === "billing" && normDateISO(item.Date ?? item.date) === dt && String(item.Shift ?? item.shift ?? "").trim().toLowerCase() === sh && isTruthy(item.IsLocked ?? item.isLocked ?? item.locked);
+    return (
+      mod === "billing" &&
+      normDateISO(item.Date ?? item.date) === dt &&
+      String(item.Shift ?? item.shift ?? "").trim().toLowerCase() === sh &&
+      isTruthy(item.IsLocked ?? item.isLocked ?? item.locked)
+    );
   });
 }
 
@@ -152,8 +156,8 @@ function flattenDutyRecords(rawDuty) {
 }
 
 export function mountBillingBoard(container, { username, frame }) {
-  let activeDate = normDateISO(frame?.date) || new Date().toISOString().slice(0, 10);
-  let activeShift = normShift(frame?.shift || "Morning");
+  const activeDate = normDateISO(frame?.date) || new Date().toISOString().slice(0, 10);
+  const activeShift = normShift(frame?.shift || "Morning");
   let isLocked = false;
   let lastLocksRaw = null;
   let lastBundle = null;
@@ -234,8 +238,14 @@ export function mountBillingBoard(container, { username, frame }) {
     </div>
   `;
 
-  const setErr = (m) => { container.querySelector("#billErr").textContent = m || ""; if (m) container.querySelector("#billOk").textContent = ""; };
-  const setOk = (m) => { container.querySelector("#billOk").textContent = m || ""; if (m) container.querySelector("#billErr").textContent = ""; };
+  const setErr = (m) => {
+    container.querySelector("#billErr").textContent = m || "";
+    if (m) container.querySelector("#billOk").textContent = "";
+  };
+  const setOk = (m) => {
+    container.querySelector("#billOk").textContent = m || "";
+    if (m) container.querySelector("#billErr").textContent = "";
+  };
 
   async function readCentreDutyAndStaff() {
     const code = await getMyCentreCode();
@@ -256,11 +266,13 @@ export function mountBillingBoard(container, { username, frame }) {
       ...(p4?.exists() ? p4.val() : {}),
       ...(p3?.exists() ? p3.val() : {})
     };
-    const staffList = Object.values(staffRaw || {}).filter((s) => s && (s.name || s.Name)).map((s) => ({
-      name: String(s.name ?? s.Name).replace(/\s+/g, " ").trim(),
-      designation: String(s.designation ?? s.Designation ?? "Assistant").trim(),
-      beneficiaryId: String(s.beneficiaryId ?? s.BeneficiaryId ?? s.benId ?? "").trim().toUpperCase()
-    }));
+    const staffList = Object.values(staffRaw || {})
+      .filter((s) => s && (s.name || s.Name))
+      .map((s) => ({
+        name: String(s.name ?? s.Name).replace(/\s+/g, " ").trim(),
+        designation: String(s.designation ?? s.Designation ?? "Assistant").trim(),
+        beneficiaryId: String(s.beneficiaryId ?? s.BeneficiaryId ?? s.benId ?? "").trim().toUpperCase()
+      }));
     return { code, records, staffList };
   }
 
@@ -281,7 +293,8 @@ export function mountBillingBoard(container, { username, frame }) {
     const fill = (id, label, set) => {
       const el = container.querySelector(id);
       const prev = el.value;
-      el.innerHTML = `<option value="__AUTO__">${label} (Auto)</option><option value="__NONE__">None</option>` +
+      el.innerHTML =
+        `<option value="__AUTO__">${label} (Auto)</option><option value="__NONE__">None</option>` +
         [...set].sort().map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
       if (prev) el.value = prev;
     };
@@ -599,3 +612,5 @@ export function mountBillingBoard(container, { username, frame }) {
 
   return () => { destroyed = true; };
 }
+
+export const mountBillingStudio = mountBillingBoard;
