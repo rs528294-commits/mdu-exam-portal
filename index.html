@@ -52,8 +52,8 @@
     <div class="card">
       <h2 style="margin-top:0;">MDU Exam Portal — Login</h2>
       <form id="loginForm" class="row">
-        <input id="username" type="text" placeholder="Username (pawan / gckharkhoda)" required style="flex:1;min-width:200px;" />
-        <input id="password" type="password" placeholder="Password" required style="flex:1;min-width:200px;" />
+        <input id="username" type="text" placeholder="Username (pawan / gckharkhoda)" autocomplete="username" required style="flex:1;min-width:200px;" />
+        <input id="password" type="password" placeholder="Password" autocomplete="current-password" required style="flex:1;min-width:200px;" />
         <button type="submit" style="width:100%;">Login</button>
       </form>
       <div id="loginError" class="err"></div>
@@ -108,7 +108,6 @@
     import { mountMasterControl } from "./modules/master-control.ui.js";
     import { mountSeatingStudio } from "./modules/seating.ui.js";
     import { mountMemoBoard } from "./modules/memo.ui.js";
-    import { mountDutyBoard } from "./modules/duty.ui.js";
 
     const loginCard = document.getElementById("loginCard");
     const appShell = document.getElementById("appShell");
@@ -170,11 +169,26 @@
           onCounts: (c) => window.mduPortal.setCounts(c)
         });
       } else if (view === "duty") {
-        unmountActive = mountDutyBoard(viewContainer, {
-          username: activeProfile.username || "",
-          frame,
-          onCounts: (c) => window.mduPortal.setCounts(c)
-        });
+        let cancelled = false;
+        unmountActive = () => { cancelled = true; };
+        viewContainer.innerHTML = `<p style="color:#64748b;margin:0;">Loading Staff Duty Board...</p>`;
+        import("./modules/duty.ui.js")
+          .then(({ mountDutyBoard }) => {
+            if (cancelled || activeView !== "duty" || !activeProfile) return;
+            const cleanup = mountDutyBoard(viewContainer, {
+              username: activeProfile.username || "",
+              frame: window.mduPortal.getFrame(),
+              onCounts: (c) => window.mduPortal.setCounts(c)
+            });
+            unmountActive = () => {
+              cancelled = true;
+              cleanup?.();
+            };
+          })
+          .catch((err) => {
+            if (cancelled) return;
+            viewContainer.innerHTML = `<div class="err">Duty module load error: ${err.message}</div>`;
+          });
       } else {
         const titles = {
           billing: "💰 5. 3-Category Billing",
