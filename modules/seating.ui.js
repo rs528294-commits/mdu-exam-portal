@@ -49,6 +49,13 @@ function normRoomCompare(r) {
   return String(r ?? "").toLowerCase().replace(/^room\s*(no\.?:?)?\s*/i, "").trim();
 }
 
+function formatRoomHeading(rName) {
+  const raw = String(rName ?? "").trim();
+  if (!raw) return "Room";
+  if (/^room\b/i.test(raw)) return raw;
+  return `Room No. ${raw}`;
+}
+
 function cleanCode(v) {
   return String(v ?? "").replace(/\.0$/, "").trim();
 }
@@ -71,7 +78,7 @@ function normalizeRecordsArray(rawRecords) {
       code: cleanCode(r.code ?? r.PaperCode ?? r.paperCode ?? ""),
       course: String(r.course ?? r.Course ?? "").trim(),
       sem: String(r.sem ?? r.semester ?? r.Semester ?? "").trim(),
-      subject: String(r.subject ?? r.Subject ?? "").trim(),
+      subject: String(r.subject ?? r.Subject ?? r["Subject Name"] ?? "").trim(),
       room: String(r.room ?? r.RoomNo ?? r.roomName ?? "").trim(),
       row: Number(r.row ?? r.RowNo ?? 1) || 1,
       bench: Number(r.bench ?? r.BenchNo ?? 1) || 1
@@ -214,6 +221,8 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
   let shiftOverrides = {};
 
   let dayStudents = [];
+  let studentMetaByRollCode = new Map();
+  let studentMetaByCode = new Map();
   let pendingStudents = [];
   let seatingRecords = [];
   let planSourceLabel = "None";
@@ -244,6 +253,8 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       .seating-page-sheet { border: 1.5px solid #000; padding: 10px; margin-bottom: 12px; page-break-inside: avoid; }
       .seating-page-sheet table { width: 100%; border-collapse: collapse; table-layout: fixed; text-align: center; }
       .seating-page-sheet th, .seating-page-sheet td { border: 1px solid #000; padding: 4px; font-size: 12px; }
+      .seating-code-line { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 7px; font-size: 11.5px; line-height: 1.35; }
+      .seating-code-item { border: 1px solid #000; padding: 2px 7px; border-radius: 3px; background: #f8fafc; }
     </style>
 
     <div class="subbox row" style="justify-content:space-between;">
@@ -260,7 +271,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
           <option value="Evening" ${activeShift === "Evening" ? "selected" : ""}>Evening</option>
         </select>
         <button type="button" id="seatLoadBtn" class="secondary">Load Data</button>
-        <label class="small">Backup Excel:
+        <label class="small">Legacy Excel:
           <input type="file" id="spRestoreFile" accept=".xlsx,.xls" style="max-width:155px;" />
         </label>
         <button type="button" id="seatSaveBtn">Save Seating Plan</button>
@@ -451,8 +462,22 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     const rName = container.querySelector("#spRoomSelect").value;
     const room = findRoomConfig(rName);
     container.querySelector("#spRoomMeta").textContent = room
-      ? `Selected: Room ${room.roomName} | Capacity: ${room.capacity} | Rows: [${(room.rows || []).join(", ")}]`
+      ? `Selected: ${formatRoomHeading(room.roomName)} | Capacity: ${room.capacity} | Rows: [${(room.rows || []).join(", ")}]`
       : "";
+  }
+
+  function enrichRecordsWithStudentMeta(records) {
+    return (records || []).map((rec) => {
+      const mExact = studentMetaByRollCode.get(`${rec.roll}_${rec.code}`);
+      const mCode = studentMetaByCode.get(rec.code);
+      const m = mExact || mCode || {};
+      return {
+        ...rec,
+        course: rec.course || m.course || "",
+        sem: rec.sem || m.sem || "",
+        subject: rec.subject || m.subject || ""
+      };
+    });
   }
 
   function rebuildPending() {
@@ -466,15 +491,44 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     const prof = window.mduPortal?.getProfile() || {};
     const college = prof.collegeName || "GOVT. COLLEGE SAMPLA";
     const centre = prof.centreCode || "819";
+    const enrichedRows = enrichRecordsWithStudentMeta(rowsList);
+
     const roomObj = findRoomConfig(rName);
-    const maxRowFromData = Math.max(...rowsList.map((x) => Number(x.row) || 1), 1);
+    const maxRowFromData = Math.max(...enrichedRows.map((x) => Number(x.row) || 1), 1);
     const rowCaps = roomObj?.rows?.length
       ? roomObj.rows.slice(0, Math.max(roomObj.rows.length, maxRowFromData))
       : Array.from({ length: maxRowFromData }, () => 7);
-    const maxBenches = Math.max(...rowCaps, ...rowsList.map((x) => Number(x.bench) || 1), 1);
+    const maxBenches = Math.max(...rowCaps, ...enrichedRows.map((x) => Number(x.bench) || 1), 1);
+
+    // Group by QPID / Paper Code: Course, Sem, Subject, Code, Count
+    const codeGroups = new Map();
+    enrichedRows.forEach((st) => {
+      const code = st.code || "N/A";
+      const prev = codeGroups.get(code) || {
+        code,
+        course: st.course || "",
+        sem: st.sem || "",
+        subject: st.subject || "",
+        count: 0
+      };
+      if (!prev.course && st.course) prev.course = st.course;
+      if (!prev.sem && st.sem) prev.sem = st.sem;
+      if (!prev.subject && st.subject) prev.subject = st.subject;
+      prev.count += 1;
+      codeGroups.set(code, prev);
+    });
+
+    const codeLineHtml = [...codeGroups.values()].map((g) => {
+      const parts = [];
+      if (g.course) parts.push(g.course);
+      if (g.sem) parts.push(`Sem ${g.sem}`);
+      if (g.subject) parts.push(g.subject);
+      parts.push(`${g.code} (${g.count})`);
+      return `<span class="seating-code-item">${esc(parts.join(" | "))}</span>`;
+    }).join(" ");
 
     const matrix = {};
-    rowsList.forEach((st) => {
+    enrichedRows.forEach((st) => {
       const rIdx = (Number(st.row) || 1) - 1;
       const bIdx = (Number(st.bench) || 1) - 1;
       if (!matrix[rIdx]) matrix[rIdx] = {};
@@ -490,11 +544,12 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
 
     return `
       <div class="seating-page-sheet">
-        <div class="row" style="justify-content:space-between;border-bottom:1px solid #000;padding-bottom:4px;margin-bottom:6px;">
-          <b>Room ${esc(rName)} | Strength: ${rowsList.length}</b>
+        <div class="row" style="justify-content:space-between;border-bottom:1px solid #000;padding-bottom:4px;margin-bottom:4px;">
+          <b>${esc(formatRoomHeading(rName))} | Strength: ${enrichedRows.length}</b>
           <b>${esc(college)} (${esc(centre)})</b>
           <b>${esc(fmtDate(activeDate))} | ${esc(activeShift)}</b>
         </div>
+        <div class="seating-code-line">${codeLineHtml}</div>
         <table>
           <thead><tr>${rowCaps.map((_, i) => `<th>Row ${i + 1}</th>`).join("")}</tr></thead>
           <tbody>${body}</tbody>
@@ -532,7 +587,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
 
     container.querySelector("#spCopiesList").innerHTML = Object.keys(roomSingleHtmlMap).map((rName) => `
       <span class="badge badge-base">
-        Room ${esc(rName)} (${byRoom[rName].length})
+        ${esc(formatRoomHeading(rName))} (${byRoom[rName].length})
         <select class="sp-copy-sel" data-room="${esc(rName)}" style="padding:2px 4px;font-size:11px;margin-left:4px;">
           ${[1, 2, 3, 4].map((n) => `<option value="${n}" ${(roomCopiesMap[rName] || 2) === n ? "selected" : ""}>${n}x</option>`).join("")}
         </select>
@@ -547,13 +602,13 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
   function applySavedPlansFromSources() {
     const planEntry = deepFindPlanInSeatingRoot(latestPlansRaw, activeDate, activeShift);
     if (planEntry && Array.isArray(planEntry.records) && planEntry.records.length > 0) {
-      seatingRecords = planEntry.records;
+      seatingRecords = enrichRecordsWithStudentMeta(planEntry.records);
       roomCopiesMap = { ...planEntry.roomCopiesMap };
       planSourceLabel = "RTDB seatingPlans";
     } else {
       const legacy = extractLegacySeatingRows(latestLegacyRowsRaw, activeDate, activeShift, username);
       if (legacy.length > 0) {
-        seatingRecords = legacy;
+        seatingRecords = enrichRecordsWithStudentMeta(legacy);
         roomCopiesMap = {};
         planSourceLabel = "RTDB Seating_State_Store";
       } else {
@@ -566,9 +621,9 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
         });
         const normCached = normalizeRecordsArray(cachedRows);
         if (normCached.length > 0) {
-          seatingRecords = normCached;
+          seatingRecords = enrichRecordsWithStudentMeta(normCached);
           roomCopiesMap = {};
-          planSourceLabel = "Cached Excel";
+          planSourceLabel = "Excel Fallback";
         } else {
           seatingRecords = [];
           roomCopiesMap = {};
@@ -597,14 +652,33 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
   async function fetchDirectFromDatabase() {
     try {
       const centreCode = await getMyCentreCode();
-      const [plansSnap, legacySnap, locksSnap] = await Promise.all([
+      const [plansSnap, legacySnap, locksSnap, studentsSnap] = await Promise.all([
         get(ref(rtdb, `centers/${centreCode}/seatingPlans`)).catch(() => null),
         get(ref(rtdb, `centers/${centreCode}/Seating_State_Store`)).catch(() => null),
-        get(ref(rtdb, `centers/${centreCode}/locks`)).catch(() => null)
+        get(ref(rtdb, `centers/${centreCode}/locks`)).catch(() => null),
+        get(ref(rtdb, `centers/${centreCode}/students`)).catch(() => null)
       ]);
       if (plansSnap?.exists()) latestPlansRaw = plansSnap.val();
       if (legacySnap?.exists()) latestLegacyRowsRaw = legacySnap.val();
       if (locksSnap?.exists()) latestLocksRaw = locksSnap.val();
+      if (studentsSnap?.exists()) {
+        const mapRC = new Map();
+        const mapC = new Map();
+        Object.values(studentsSnap.val() || {}).forEach((st) => {
+          if (!st || typeof st !== "object") return;
+          const roll = cleanCode(st.roll ?? st["Roll No"] ?? st.RollNo ?? "");
+          const code = cleanCode(st.code ?? st.paperCode ?? st["Paper Code"] ?? "");
+          const meta = {
+            course: String(st.course ?? st.Course ?? "").trim(),
+            sem: String(st.sem ?? st.semester ?? st.Semester ?? "").trim(),
+            subject: String(st.subject ?? st["Subject Name"] ?? "").trim()
+          };
+          if (roll && code) mapRC.set(`${roll}_${code}`, meta);
+          if (code && !mapC.has(code)) mapC.set(code, meta);
+        });
+        studentMetaByRollCode = mapRC;
+        studentMetaByCode = mapC;
+      }
     } catch (_) {}
   }
 
@@ -621,14 +695,29 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     try {
       if (forceFetch) await fetchDirectFromDatabase();
 
-      isLocked = extractLockFlag(latestLocksRaw, activeDate, activeShift, username, cachedWorkbook.locks);
-      applyLock();
-      applySavedPlansFromSources();
-
       const dayRes = await loadExamDayStudents(activeDate, activeShift);
       if (destroyed) return;
       dayStudents = Array.isArray(dayRes?.students) ? dayRes.students : [];
+      dayStudents.forEach((st) => {
+        const roll = cleanCode(st.roll);
+        const code = cleanCode(st.code);
+        const meta = {
+          course: String(st.course || "").trim(),
+          sem: String(st.sem || "").trim(),
+          subject: String(st.subject || "").trim()
+        };
+        if (roll && code && !studentMetaByRollCode.has(`${roll}_${code}`)) {
+          studentMetaByRollCode.set(`${roll}_${code}`, meta);
+        }
+        if (code && !studentMetaByCode.has(code)) {
+          studentMetaByCode.set(code, meta);
+        }
+      });
       onCounts?.({ students: dayStudents.length });
+
+      isLocked = extractLockFlag(latestLocksRaw, activeDate, activeShift, username, cachedWorkbook.locks);
+      applyLock();
+      applySavedPlansFromSources();
       rebuildPending();
     } finally {
       if (forceFetch) {
@@ -668,8 +757,8 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
         cachedWorkbook = { seatingRows, locks };
         try { localStorage.setItem(cacheKey, JSON.stringify(cachedWorkbook)); } catch (_) {}
         bindFrame({ forceFetch: false });
-        setOk(`Backup cached (${seatingRows.length} seating rows, ${locks.length} locks).`);
-      } catch (err) { setErr(err.message || "Excel backup failed."); }
+        setOk(`Excel se ${seatingRows.length} seating rows aur ${locks.length} locks load ho gaye.`);
+      } catch (err) { setErr(err.message || "Excel load failed."); }
     };
     reader.readAsArrayBuffer(file);
   });
@@ -721,7 +810,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     const rName = container.querySelector("#spRoomSelect").value;
     const room = findRoomConfig(rName);
     if (!room) return setErr("Room select karein.");
-    if (seatingRecords.some((x) => normRoomCompare(x.room) === normRoomCompare(rName))) return setErr(`Room ${rName} already added hai.`);
+    if (seatingRecords.some((x) => normRoomCompare(x.room) === normRoomCompare(rName))) return setErr(`${formatRoomHeading(rName)} already added hai.`);
     if (!pendingStudents.length) return setErr("Remaining students 0 hain.");
 
     const caps = room.rows?.length ? room.rows : [7, 7, 7, 7];
@@ -731,14 +820,17 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     caps.forEach((cap, rIdx) => {
       for (let bIdx = 0; bIdx < cap && idx < slice.length; bIdx++, idx++) {
         const st = slice[idx];
-        seatingRecords.push({ roll: st.roll, code: st.code, course: st.course || "", sem: st.sem || "", subject: st.subject || "", room: room.roomName, row: rIdx + 1, bench: bIdx + 1 });
+        seatingRecords.push({
+          roll: st.roll, code: st.code, course: st.course || "", sem: st.sem || "", subject: st.subject || "",
+          room: room.roomName, row: rIdx + 1, bench: bIdx + 1
+        });
       }
     });
     roomCopiesMap[room.roomName] = Number(container.querySelector("#spCopies").value) || 2;
     planSourceLabel = "Draft";
     rebuildPending();
     renderPlanPreview();
-    setOk(`Room ${room.roomName} added (${slice.length} seats).`);
+    setOk(`${formatRoomHeading(room.roomName)} added (${slice.length} seats).`);
   });
 
   container.querySelector("#spClearBtn").addEventListener("click", () => {
@@ -776,14 +868,15 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       for (let i = 0; i < c; i++) pages.push(html);
     });
     const w = window.open("", "_blank");
-    w.document.write(`<!DOCTYPE html><html><head><title>Seating Plan</title><style>@page{size:A4 ${orient};margin:6mm;}body{font-family:Arial,sans-serif;color:#000;}.seating-page-sheet{border:1.5px solid #000;padding:8px;margin-bottom:8px;page-break-inside:avoid;}table{width:100%;border-collapse:collapse;table-layout:fixed;text-align:center;}th,td{border:1px solid #000;padding:3px;font-size:11px;}</style></head><body>${pages.join("") || builtHtml}<script>setTimeout(()=>window.print(),300)<\/script></body></html>`);
+    w.document.write(`<!DOCTYPE html><html><head><title>Seating Plan</title><style>@page{size:A4 ${orient};margin:6mm;}body{font-family:Arial,sans-serif;color:#000;}.seating-page-sheet{border:1.5px solid #000;padding:8px;margin-bottom:8px;page-break-inside:avoid;}.seating-code-line{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 6px;font-size:11px;line-height:1.3;}.seating-code-item{border:1px solid #000;padding:1px 6px;border-radius:3px;}table{width:100%;border-collapse:collapse;table-layout:fixed;text-align:center;}th,td{border:1px solid #000;padding:3px;font-size:11px;}</style></head><body>${pages.join("") || builtHtml}<script>setTimeout(()=>window.print(),300)<\/script></body></html>`);
     w.document.close();
   });
 
   container.querySelector("#spExcelBtn").addEventListener("click", () => {
     if (typeof window.XLSX === "undefined" || !seatingRecords.length) return;
+    const enriched = enrichRecordsWithStudentMeta(seatingRecords);
     const aoa = [["Room", "Row", "Bench", "Roll No", "Paper Code", "Course", "Sem", "Subject"],
-      ...seatingRecords.map((r) => [r.room, r.row, r.bench, r.roll, r.code, r.course, r.sem, r.subject])];
+      ...enriched.map((r) => [r.room, r.row, r.bench, r.roll, r.code, r.course, r.sem, r.subject])];
     const wb = window.XLSX.utils.book_new();
     window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(aoa), "Seating_Plan");
     window.XLSX.writeFile(wb, `Seating_${activeDate}_${activeShift}.xlsx`);
