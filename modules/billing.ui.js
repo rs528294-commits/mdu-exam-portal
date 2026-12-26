@@ -155,7 +155,8 @@ function flattenDutyRecords(rawDuty) {
   return out;
 }
 
-export function mountBillingBoard(container, { username, frame }) {
+export function mountBillingBoard(container, ctx = {}) {
+  const { username, frame } = ctx;
   const activeDate = normDateISO(frame?.date) || new Date().toISOString().slice(0, 10);
   const activeShift = normShift(frame?.shift || "Morning");
   let isLocked = false;
@@ -614,3 +615,7 @@ export function mountBillingBoard(container, { username, frame }) {
 }
 
 export const mountBillingStudio = mountBillingBoard;
+export const mountBilling = mountBillingBoard;
+export const initBilling = mountBillingBoard;
+export const renderBilling = mountBillingBoard;
+export default mountBillingBoard;
