@@ -138,6 +138,26 @@
       }
     };
 
+    function mountDynamic(view, modulePath, exportName) {
+      let cancelled = false;
+      unmountActive = () => { cancelled = true; };
+      viewContainer.innerHTML = `<p style="color:#64748b;margin:0;">Loading ${view}...</p>`;
+      import(modulePath)
+        .then((mod) => {
+          if (cancelled || activeView !== view || !activeProfile) return;
+          const cleanup = mod[exportName](viewContainer, {
+            username: activeProfile.username || "",
+            frame: window.mduPortal.getFrame(),
+            onCounts: (c) => window.mduPortal.setCounts(c)
+          });
+          unmountActive = () => { cancelled = true; cleanup?.(); };
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          viewContainer.innerHTML = `<div class="err">${view} module load error: ${err.message}</div>`;
+        });
+    }
+
     function openView(view) {
       activeView = view;
       document.querySelectorAll(".nav-btn[data-view]").forEach((b) =>
@@ -169,47 +189,22 @@
           onCounts: (c) => window.mduPortal.setCounts(c)
         });
       } else if (view === "duty") {
-        let cancelled = false;
-        unmountActive = () => { cancelled = true; };
-        viewContainer.innerHTML = `<p style="color:#64748b;margin:0;">Loading Staff Duty Board...</p>`;
-        import("./modules/duty.ui.js")
-          .then(({ mountDutyBoard }) => {
-            if (cancelled || activeView !== "duty" || !activeProfile) return;
-            const cleanup = mountDutyBoard(viewContainer, {
-              username: activeProfile.username || "",
-              frame: window.mduPortal.getFrame(),
-              onCounts: (c) => window.mduPortal.setCounts(c)
-            });
-            unmountActive = () => {
-              cancelled = true;
-              cleanup?.();
-            };
-          })
-          .catch((err) => {
-            if (cancelled) return;
-            viewContainer.innerHTML = `<div class="err">Duty module load error: ${err.message}</div>`;
-          });
-      } else {
-        const titles = {
-          billing: "💰 5. 3-Category Billing",
-          strength: "📊 6. Consolidated Strength",
-          answersheet: "📄 7. Answer Sheet Record",
-          bookreg: "📘 8. Answer Book Register"
-        };
-        viewContainer.innerHTML = `
-          <h3 style="margin-top:0;">${titles[view] || view}</h3>
-          <p style="color:#64748b;">Active Frame: <b>${frame.date} (${frame.shift})</b> — agle step mein yeh module live mount hoga.</p>`;
+        mountDynamic("duty", "./modules/duty.ui.js", "mountDutyBoard");
+      } else if (view === "billing") {
+        mountDynamic("billing", "./modules/billing.ui.js", "mountBillingModule");
+      } else if (view === "strength") {
+        mountDynamic("strength", "./modules/strength.ui.js", "mountConsolidatedStrength");
+      } else if (view === "answersheet") {
+        mountDynamic("answersheet", "./modules/answersheet.ui.js", "mountAnswerSheetRecord");
+      } else if (view === "bookreg") {
+        mountDynamic("bookreg", "./modules/bookreg.ui.js", "mountBookRegister");
       }
     }
 
     function applyFrameReload() {
       const frame = window.mduPortal.getFrame();
-      if (activeController?.setFrame) {
-        activeController.setFrame(frame.date, frame.shift);
-      }
-      frameListeners.forEach((fn) => {
-        try { fn(frame); } catch (_) {}
-      });
+      if (activeController?.setFrame) activeController.setFrame(frame.date, frame.shift);
+      frameListeners.forEach((fn) => { try { fn(frame); } catch (_) {} });
     }
 
     document.getElementById("loadFrameBtn").addEventListener("click", applyFrameReload);
