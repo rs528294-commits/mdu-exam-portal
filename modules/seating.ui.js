@@ -35,12 +35,15 @@ function fmtDate(iso) {
 
 function parseAnyDateISO(raw) {
   if (!raw) return "";
-  const iso = normalizeDateISO(raw);
-  if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
   const s = String(raw).trim().slice(0, 10);
-  const m = s.match(/^(\d{2})[-\/](\d{2})[-\/](\d{4})$/);
-  if (m) return `${m[3]}-${m[2]}-${m[1]}`;
-  return iso;
+  const dmy = s.match(/^(\d{2})[-\/](\d{2})[-\/](\d{4})$/);
+  if (dmy) return `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
+  const iso = normalizeDateISO(raw);
+  return /^\d{4}-\d{2}-\d{2}$/.test(iso) ? iso : s;
+}
+
+function normRoomCompare(r) {
+  return String(r ?? "").toLowerCase().replace(/^room\s*(no\.?:?)?\s*/i, "").trim();
 }
 
 function normalizeRecordsArray(rawRecords) {
@@ -68,7 +71,8 @@ function normalizeRecordsArray(rawRecords) {
 function matchesFrameKey(keyStr, targetISO, targetShift) {
   const k = String(keyStr || "").trim().toLowerCase();
   if (!k) return false;
-  const dmy = fmtDate(targetISO);
+  const dmySlash = fmtDate(targetISO).replace(/-/g, "/");
+  const dmyDash = fmtDate(targetISO);
   const sh = targetShift.toLowerCase();
   const shShort = sh === "morning" ? "m" : "e";
   const variants = new Set([
@@ -77,22 +81,23 @@ function matchesFrameKey(keyStr, targetISO, targetShift) {
     `${targetISO}-${sh}`,
     `${targetISO}|${sh}`,
     `${targetISO}_${shShort}`,
-    `${dmy}_${sh}`,
-    `${dmy}-${sh}`,
-    `${dmy} (${sh})`
+    `${dmyDash}_${sh}`,
+    `${dmyDash}-${sh}`,
+    `${dmyDash} (${sh})`,
+    `${dmySlash}_${sh}`,
+    `${dmySlash} (${sh})`
   ]);
   return variants.has(k);
 }
 
 function deepFindPlanInSeatingRoot(raw, targetISO, targetShift, depth = 0) {
-  if (!raw || typeof raw !== "object" || depth > 4) return null;
+  if (!raw || typeof raw !== "object" || depth > 5) return null;
 
   if (Array.isArray(raw)) {
     const recs = normalizeRecordsArray(raw);
     return recs.length ? { records: recs, roomCopiesMap: {} } : null;
   }
 
-  // Direct records/seatMatrix object at this node
   if (raw.records || raw.seatMatrix) {
     const recs = normalizeRecordsArray(raw.records);
     if (recs.length) {
@@ -112,12 +117,10 @@ function deepFindPlanInSeatingRoot(raw, targetISO, targetShift, depth = 0) {
       const found = deepFindPlanInSeatingRoot(v, targetISO, targetShift, depth + 1);
       if (found) return found;
     }
-
     if (vDate === targetISO && (!vShift || vShift === targetShift)) {
       const found = deepFindPlanInSeatingRoot(v, targetISO, targetShift, depth + 1);
       if (found) return found;
     }
-
     if (parseAnyDateISO(k) === targetISO) {
       const child = v[targetShift] || v[targetShift.toLowerCase()] || v;
       const found = deepFindPlanInSeatingRoot(child, targetISO, targetShift, depth + 1);
@@ -125,13 +128,11 @@ function deepFindPlanInSeatingRoot(raw, targetISO, targetShift, depth = 0) {
     }
   }
 
-  // Last-resort recursive check for user-keyed wrappers (e.g. seatingPlans.pawan[fk])
   for (const [, v] of Object.entries(raw)) {
     if (!v || typeof v !== "object") continue;
     const found = deepFindPlanInSeatingRoot(v, targetISO, targetShift, depth + 1);
     if (found) return found;
   }
-
   return null;
 }
 
@@ -174,6 +175,68 @@ function extractLockFlag(raw, targetISO, targetShift) {
     }
   }
   return false;
+}
+
+function parseSeatingWorkbookToRecords(wb) {
+  const out = [];
+  (wb.SheetNames || []).forEach((sheetName) => {
+    const ws = wb.Sheets[sheetName];
+    const aoa = window.XLSX.utils.sheet_to_json(ws, { header: 1, defval: "" });
+    if (!aoa.length) return;
+
+    // Flat export format: Room, Row, Bench, Roll No, Paper Code
+    const hdr = aoa[0].map((c) => String(c || "").trim().toLowerCase());
+    if (hdr.includes("roll no") && hdr.includes("room")) {
+      const iRoom = hdr.indexOf("room");
+      const iRow = hdr.indexOf("row");
+      const iBench = hdr.indexOf("bench");
+      const iRoll = hdr.indexOf("roll no");
+      const iCode = hdr.findIndex((h) => h.includes("code"));
+      for (let r = 1; r < aoa.length; r++) {
+        const row = aoa[r];
+        const roll = String(row[iRoll] ?? "").trim();
+        const room = String(row[iRoom] ?? "").trim();
+        if (!roll || !room) continue;
+        out.push({
+          roll,
+          code: iCode >= 0 ? String(row[iCode] ?? "").trim() : "",
+          course: "", sem: "", subject: "",
+          room,
+          row: Number(row[iRow]) || 1,
+          bench: Number(row[iBench]) || 1
+        });
+      }
+      return;
+    }
+
+    // Room-sheet matrix format from SeatingStudio.html
+    const title = String(aoa[0]?.[0] || sheetName).trim();
+    const roomMatch = title.match(/room\s*(?:no\.?:?)?\s*([a-z0-9-]+)/i);
+    const roomName = (roomMatch?.[1] || sheetName).replace(/\s*\(copy\s*\d+\)$/i, "").trim();
+    const rowHeaderIdx = aoa.findIndex((r) => Array.isArray(r) && r.some((c) => /^row\s*\d+/i.test(String(c || "").trim())));
+    if (rowHeaderIdx < 0) return;
+
+    const rowCols = aoa[rowHeaderIdx].length;
+    for (let b = rowHeaderIdx + 1; b < aoa.length; b++) {
+      const benchRow = aoa[b];
+      if (!Array.isArray(benchRow)) continue;
+      for (let r = 0; r < rowCols; r++) {
+        const cell = String(benchRow[r] ?? "").trim();
+        if (!cell || cell === "-") continue;
+        const m = cell.match(/^([A-Za-z0-9/-]+)\s*(?:\(([^)]+)\))?$/);
+        if (!m) continue;
+        out.push({
+          roll: m[1].trim(),
+          code: (m[2] || "").trim(),
+          course: "", sem: "", subject: "",
+          room: roomName,
+          row: r + 1,
+          bench: b - rowHeaderIdx
+        });
+      }
+    }
+  });
+  return out;
 }
 
 export function mountSeatingStudio(container, { username, frame, onCounts }) {
@@ -225,6 +288,9 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
         <span id="seatSavedBadge" class="badge badge-base">No Saved Plan</span>
       </div>
       <div class="row">
+        <label class="small">Restore Excel:
+          <input type="file" id="spRestoreFile" accept=".xlsx,.xls" style="max-width:190px;" />
+        </label>
         <button type="button" id="seatSaveBtn">Save Seating Plan</button>
         <button type="button" id="seatLockBtn" class="warn">Lock Module</button>
       </div>
@@ -328,15 +394,17 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       const rows = ov ? normalizeRows(ov.Row ?? ov.rows ?? b.rows) : b.rows;
       const capacity = ov ? Number(ov.Capacity ?? ov.capacity ?? rowsCapacity(rows)) : b.capacity;
       return {
-        id: b.id,
-        roomName: b.roomName,
-        baseCapacity: b.capacity,
-        baseRows: b.rows,
-        capacity,
-        rows,
-        isOverride: Boolean(ov)
+        id: b.id, roomName: b.roomName, baseCapacity: b.capacity, baseRows: b.rows,
+        capacity, rows, isOverride: Boolean(ov)
       };
     });
+  }
+
+  function findRoomConfig(rName) {
+    const eff = getEffectiveRooms();
+    return eff.find((r) => r.roomName === rName)
+      || eff.find((r) => normRoomCompare(r.roomName) === normRoomCompare(rName))
+      || null;
   }
 
   function fillRoomForm(roomId) {
@@ -354,7 +422,6 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
   function renderRooms() {
     onCounts?.({ rooms: masterRooms.length });
     const effRooms = getEffectiveRooms();
-
     const curPick = ovRoomEl.value;
     ovRoomEl.innerHTML = `<option value="">Pick Room for Override</option>` +
       masterRooms.map((r) => `<option value="${esc(r.id)}">${esc(r.roomName)}</option>`).join("");
@@ -367,9 +434,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       listEl.innerHTML = `<table><thead><tr><th>Room</th><th>Cap</th><th>Rows</th><th>Status</th><th>Actions</th></tr></thead><tbody>${
         effRooms.map((r, i) => `
           <tr>
-            <td><b>${esc(r.roomName)}</b></td>
-            <td><b>${esc(r.capacity)}</b></td>
-            <td>${esc(JSON.stringify(r.rows))}</td>
+            <td><b>${esc(r.roomName)}</b></td><td><b>${esc(r.capacity)}</b></td><td>${esc(JSON.stringify(r.rows))}</td>
             <td>${r.isOverride ? '<span class="badge badge-ov">Override</span>' : '<span class="badge badge-base">Master</span>'}</td>
             <td>
               <button type="button" class="ghost" data-move="${i}" data-dir="-1">▲</button>
@@ -381,39 +446,26 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
         `).join("")
       }</tbody></table>`;
 
-      listEl.querySelectorAll("[data-edit-room]").forEach((btn) =>
-        btn.addEventListener("click", () => fillRoomForm(btn.dataset.editRoom))
-      );
-      listEl.querySelectorAll("[data-del-room]").forEach((btn) =>
-        btn.addEventListener("click", async () => {
-          if (isLocked) return setErr("Module locked hai.");
-          if (!confirm("Delete room?")) return;
-          const code = await getMyCentreCode();
-          await remove(ref(rtdb, `centers/${code}/rooms/${btn.dataset.delRoom}`));
-          setOk("Room deleted.");
-        })
-      );
-      listEl.querySelectorAll("[data-move]").forEach((btn) =>
-        btn.addEventListener("click", async () => {
-          if (isLocked) return setErr("Module locked hai.");
-          const idx = Number(btn.dataset.move);
-          const target = idx + Number(btn.dataset.dir);
-          if (target < 0 || target >= masterRooms.length) return;
-          const copy = masterRooms.slice();
-          [copy[idx], copy[target]] = [copy[target], copy[idx]];
-          for (let k = 0; k < copy.length; k++) {
-            const r = copy[k];
-            await saveCenterRecord("rooms", r.id, {
-              Username: username,
-              "Room Name": r.roomName,
-              Capacity: r.capacity,
-              Row: JSON.stringify(r.rows),
-              Order: k + 1
-            });
-          }
-          setOk("Room order updated.");
-        })
-      );
+      listEl.querySelectorAll("[data-edit-room]").forEach((btn) => btn.addEventListener("click", () => fillRoomForm(btn.dataset.editRoom)));
+      listEl.querySelectorAll("[data-del-room]").forEach((btn) => btn.addEventListener("click", async () => {
+        if (isLocked) return setErr("Module locked hai.");
+        if (!confirm("Delete room?")) return;
+        const code = await getMyCentreCode();
+        await remove(ref(rtdb, `centers/${code}/rooms/${btn.dataset.delRoom}`));
+        setOk("Room deleted.");
+      }));
+      listEl.querySelectorAll("[data-move]").forEach((btn) => btn.addEventListener("click", async () => {
+        if (isLocked) return setErr("Module locked hai.");
+        const idx = Number(btn.dataset.move), target = idx + Number(btn.dataset.dir);
+        if (target < 0 || target >= masterRooms.length) return;
+        const copy = masterRooms.slice();
+        [copy[idx], copy[target]] = [copy[target], copy[idx]];
+        for (let k = 0; k < copy.length; k++) {
+          const r = copy[k];
+          await saveCenterRecord("rooms", r.id, { Username: username, "Room Name": r.roomName, Capacity: r.capacity, Row: JSON.stringify(r.rows), Order: k + 1 });
+        }
+        setOk("Room order updated.");
+      }));
     }
 
     const sel = container.querySelector("#spRoomSelect");
@@ -427,7 +479,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
 
   function updateRoomMeta() {
     const rName = container.querySelector("#spRoomSelect").value;
-    const room = getEffectiveRooms().find((r) => r.roomName === rName);
+    const room = findRoomConfig(rName);
     container.querySelector("#spRoomMeta").textContent = room
       ? `Selected: Room ${room.roomName} | Capacity: ${room.capacity} | Rows: [${(room.rows || []).join(", ")}]`
       : "";
@@ -444,9 +496,12 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     const prof = window.mduPortal?.getProfile() || {};
     const college = prof.collegeName || "GOVT. COLLEGE SAMPLA";
     const centre = prof.centreCode || "819";
-    const roomObj = getEffectiveRooms().find((r) => r.roomName === rName);
-    const rowCaps = roomObj?.rows?.length ? roomObj.rows : [7, 7, 7, 7];
-    const maxBenches = Math.max(...rowCaps, 1);
+    const roomObj = findRoomConfig(rName);
+    const maxRowFromData = Math.max(...rowsList.map((x) => Number(x.row) || 1), 1);
+    const rowCaps = roomObj?.rows?.length
+      ? roomObj.rows.slice(0, Math.max(roomObj.rows.length, maxRowFromData))
+      : Array.from({ length: maxRowFromData }, () => 7);
+    const maxBenches = Math.max(...rowCaps, ...rowsList.map((x) => Number(x.bench) || 1), 1);
 
     const matrix = {};
     rowsList.forEach((st) => {
@@ -555,6 +610,27 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     renderPlanPreview();
   }
 
+  container.querySelector("#spRestoreFile").addEventListener("change", (ev) => {
+    const file = ev.target.files?.[0];
+    if (!file || typeof window.XLSX === "undefined") return;
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      try {
+        const wb = window.XLSX.read(new Uint8Array(e.target.result), { type: "array" });
+        const parsed = parseSeatingWorkbookToRecords(wb);
+        if (!parsed.length) return setErr("Excel file mein seating rows nahi mile.");
+        seatingRecords = parsed;
+        planSourceLabel = "Excel Restored";
+        rebuildPending();
+        renderPlanPreview();
+        setOk(`Excel se ${parsed.length} seats restore ho gayin. Save Seating Plan dabayein.`);
+      } catch (err) {
+        setErr(err.message || "Excel restore failed.");
+      }
+    };
+    reader.readAsArrayBuffer(file);
+  });
+
   rowsCountEl.addEventListener("change", () => renderRowInputs(readRowInputs()));
   ovRoomEl.addEventListener("change", () => ovRoomEl.value && fillRoomForm(ovRoomEl.value));
   container.querySelector("#stClearRoomBtn").addEventListener("click", () => {
@@ -568,13 +644,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     if (isLocked) return setErr("Module locked hai.");
     const rows = readRowInputs();
     try {
-      await saveMasterRoom({
-        id: container.querySelector("#stRoomId").value,
-        roomName: container.querySelector("#stRoomName").value,
-        capacity: rowsCapacity(rows),
-        rows,
-        username
-      });
+      await saveMasterRoom({ id: container.querySelector("#stRoomId").value, roomName: container.querySelector("#stRoomName").value, capacity: rowsCapacity(rows), rows, username });
       setOk("Master room saved.");
     } catch (err) { setErr(err.message); }
   });
@@ -585,10 +655,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     try {
       const roomId = container.querySelector("#stRoomId").value || ovRoomEl.value;
       if (!roomId) throw new Error("Select a room first.");
-      await saveShiftRoomOverride({
-        date: activeDate, shift: activeShift, roomId,
-        capacity: rowsCapacity(rows), rows, username
-      });
+      await saveShiftRoomOverride({ date: activeDate, shift: activeShift, roomId, capacity: rowsCapacity(rows), rows, username });
       setOk(`Override saved for ${activeDate} (${activeShift}).`);
     } catch (err) { setErr(err.message); }
   });
@@ -609,9 +676,9 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
   container.querySelector("#spAddRoomBtn").addEventListener("click", () => {
     if (isLocked) return setErr("Module locked hai.");
     const rName = container.querySelector("#spRoomSelect").value;
-    const room = getEffectiveRooms().find((r) => r.roomName === rName);
+    const room = findRoomConfig(rName);
     if (!room) return setErr("Room select karein.");
-    if (seatingRecords.some((x) => x.room === rName)) return setErr(`Room ${rName} already added hai.`);
+    if (seatingRecords.some((x) => normRoomCompare(x.room) === normRoomCompare(rName))) return setErr(`Room ${rName} already added hai.`);
     if (!pendingStudents.length) return setErr("Remaining students 0 hain.");
 
     const caps = room.rows?.length ? room.rows : [7, 7, 7, 7];
@@ -621,17 +688,14 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     caps.forEach((cap, rIdx) => {
       for (let bIdx = 0; bIdx < cap && idx < slice.length; bIdx++, idx++) {
         const st = slice[idx];
-        seatingRecords.push({
-          roll: st.roll, code: st.code, course: st.course || "", sem: st.sem || "", subject: st.subject || "",
-          room: rName, row: rIdx + 1, bench: bIdx + 1
-        });
+        seatingRecords.push({ roll: st.roll, code: st.code, course: st.course || "", sem: st.sem || "", subject: st.subject || "", room: room.roomName, row: rIdx + 1, bench: bIdx + 1 });
       }
     });
-    roomCopiesMap[rName] = Number(container.querySelector("#spCopies").value) || 2;
+    roomCopiesMap[room.roomName] = Number(container.querySelector("#spCopies").value) || 2;
     planSourceLabel = "Draft";
     rebuildPending();
     renderPlanPreview();
-    setOk(`Room ${rName} added (${slice.length} seats).`);
+    setOk(`Room ${room.roomName} added (${slice.length} seats).`);
   });
 
   container.querySelector("#spClearBtn").addEventListener("click", () => {
