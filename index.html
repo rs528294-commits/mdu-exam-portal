@@ -28,7 +28,6 @@
     button:disabled { opacity: 0.6; cursor: not-allowed; }
     button.secondary { background: #475569; }
     button.warn { background: #b45309; }
-    button.danger { background: #b91c1c; }
     button.ghost { background: #e2e8f0; color: #0f172a; padding: 5px 9px; font-size: 12px; }
     .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 14px; }
     .stat { background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; }
@@ -110,14 +109,12 @@
     </main>
   </div>
 
-  <!-- Update Email & Password Modal (Email-First Flow) -->
   <div id="securityModal" class="modal-backdrop hidden">
     <div class="modal-card">
       <div class="row" style="justify-content:space-between;margin-bottom:10px;">
         <h3 style="margin:0;">🔐 Update Email &amp; Password</h3>
         <button type="button" id="closeSecurityBtn" class="ghost">✕</button>
       </div>
-
       <div class="subbox">
         <strong class="small">Step 1: Update &amp; Verify Email (Mandatory)</strong>
         <div class="row" style="margin-top:6px;">
@@ -125,17 +122,15 @@
           <button type="button" id="saveEmailBtn" class="secondary" style="width:100%;">Update Email</button>
         </div>
       </div>
-
       <div class="subbox">
         <strong class="small">Step 2: Update Password (Email Update Ke Baad Enable)</strong>
         <div class="row" style="margin-top:6px;">
           <input id="secNewPass" type="password" placeholder="New Password (min 6 chars)" style="width:100%;" disabled />
           <input id="secConfirmPass" type="password" placeholder="Confirm New Password" style="width:100%;" disabled />
           <button type="button" id="savePassBtn" style="width:100%;" disabled>Update Password</button>
-          <button type="button" id="sendResetMailBtn" class="ghost" style="width:100%;" disabled>Send Password Reset Link to Email</button>
+          <button type="button" id="sendResetMailBtn" class="ghost" style="width:100%;" disabled>Send Password Reset Link</button>
         </div>
       </div>
-
       <div id="secMsg" class="ok"></div>
       <div id="secErr" class="err"></div>
     </div>
@@ -172,10 +167,7 @@
     window.mduPortal = {
       getFrame: (view) => ({ ...getPageFrame(view) }),
       getProfile: () => activeProfile,
-      onFrameChange: (fn) => {
-        frameListeners.add(fn);
-        return () => frameListeners.delete(fn);
-      },
+      onFrameChange: (fn) => { frameListeners.add(fn); return () => frameListeners.delete(fn); },
       setCounts: (counts = {}) => {
         if (counts.staff !== undefined) document.getElementById("staffCount").textContent = counts.staff;
         if (counts.rooms !== undefined) document.getElementById("roomsCount").textContent = counts.rooms;
@@ -206,16 +198,13 @@
           unmountActive = () => { cancelled = true; cleanup?.(); };
         })
         .catch((err) => {
-          if (cancelled) return;
-          viewContainer.innerHTML = `<div class="err">${view} module load error: ${err.message}</div>`;
+          if (!cancelled) viewContainer.innerHTML = `<div class="err">${view} module load error: ${err.message}</div>`;
         });
     }
 
     function openView(view) {
       activeView = view;
-      document.querySelectorAll(".nav-btn[data-view]").forEach((b) =>
-        b.classList.toggle("active", b.dataset.view === view)
-      );
+      document.querySelectorAll(".nav-btn[data-view]").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
       if (unmountActive) { unmountActive(); unmountActive = null; }
       activeController = null;
       syncTopInputsToView(view);
@@ -238,20 +227,13 @@
           username: activeProfile.username || "", frame,
           onCounts: (c) => window.mduPortal.setCounts(c)
         });
-      } else if (view === "duty") {
-        mountDynamic("duty", "./modules/duty.ui.js", "mountDutyBoard");
-      } else if (view === "billing") {
-        mountDynamic("billing", "./modules/billing.ui.js", "mountBillingModule");
-      } else if (view === "strength") {
-        mountDynamic("strength", "./modules/strength.ui.js", "mountConsolidatedStrength");
-      } else if (view === "answersheet") {
-        mountDynamic("answersheet", "./modules/answersheet.ui.js", "mountAnswerSheetRecord");
-      } else if (view === "bookreg") {
-        mountDynamic("bookreg", "./modules/bookreg.ui.js", "mountBookRegister");
-      }
+      } else if (view === "duty") mountDynamic("duty", "./modules/duty.ui.js", "mountDutyBoard");
+      else if (view === "billing") mountDynamic("billing", "./modules/billing.ui.js", "mountBillingModule");
+      else if (view === "strength") mountDynamic("strength", "./modules/strength.ui.js", "mountConsolidatedStrength");
+      else if (view === "answersheet") mountDynamic("answersheet", "./modules/answersheet.ui.js", "mountAnswerSheetRecord");
+      else if (view === "bookreg") mountDynamic("bookreg", "./modules/bookreg.ui.js", "mountBookRegister");
     }
 
-    // Intentionally NO auto-fetch on change; only mark unsynced until Load Data is clicked
     examDateEl.addEventListener("change", () => dirtyTag.classList.remove("hidden"));
     examShiftEl.addEventListener("change", () => dirtyTag.classList.remove("hidden"));
 
@@ -264,9 +246,7 @@
       try {
         if (activeController?.setFrame) activeController.setFrame(nextFrame.date, nextFrame.shift);
         frameListeners.forEach((fn) => { try { fn({ view: activeView, ...nextFrame }); } catch (_) {} });
-        if (["duty", "billing", "strength", "answersheet", "bookreg"].includes(activeView)) {
-          openView(activeView);
-        }
+        if (["duty", "billing", "strength", "answersheet", "bookreg"].includes(activeView)) openView(activeView);
       } finally {
         loadFrameBtn.disabled = false;
         loadFrameBtn.textContent = "Load Data";
@@ -277,7 +257,6 @@
       btn.addEventListener("click", () => openView(btn.dataset.view))
     );
 
-    // Email-first Security Modal handlers
     const secModal = document.getElementById("securityModal");
     const secEmailEl = document.getElementById("secEmail");
     const secNewPassEl = document.getElementById("secNewPass");
@@ -304,62 +283,42 @@
       secModal.classList.remove("hidden");
     });
     document.getElementById("closeSecurityBtn").addEventListener("click", () => secModal.classList.add("hidden"));
-
-    secEmailEl.addEventListener("input", () => {
-      emailUpdatedForSession = false;
-      syncPasswordControls();
-    });
+    secEmailEl.addEventListener("input", () => { emailUpdatedForSession = false; syncPasswordControls(); });
 
     document.getElementById("saveEmailBtn").addEventListener("click", async () => {
       const email = secEmailEl.value.trim();
       document.getElementById("secErr").textContent = "";
       if (!email) return (document.getElementById("secErr").textContent = "Email mandatory hai.");
-      if (typeof window.mduPortal?.updateAccountEmail !== "function") {
-        return (document.getElementById("secErr").textContent = "Email update hook connect nahi hai.");
-      }
       try {
         const res = await window.mduPortal.updateAccountEmail(email);
         activeProfile = { ...(activeProfile || {}), email: res.email };
         emailUpdatedForSession = true;
         syncPasswordControls();
         document.getElementById("secMsg").textContent = res.verificationSent
-          ? "Verification link bhej diya gaya hai. Email update ke baad ab password update kar sakte hain."
+          ? "Verification link bhej diya gaya hai. Ab password update kar sakte hain."
           : "Email save ho gaya. Ab password update kar sakte hain.";
-      } catch (err) {
-        document.getElementById("secErr").textContent = err.message || "Email update failed.";
-      }
+      } catch (err) { document.getElementById("secErr").textContent = err.message || "Email update failed."; }
     });
 
     savePassBtn.addEventListener("click", async () => {
-      const p1 = secNewPassEl.value;
-      const p2 = secConfirmPassEl.value;
+      const p1 = secNewPassEl.value, p2 = secConfirmPassEl.value;
       document.getElementById("secErr").textContent = "";
-      if (!emailUpdatedForSession) return (document.getElementById("secErr").textContent = "Pehle Step 1 mein Email update karein.");
-      if (p1.length < 6 || p1 !== p2) return (document.getElementById("secErr").textContent = "Password min 6 chars aur dono match hone chahiye.");
-      if (typeof window.mduPortal?.updateAccountPassword !== "function") {
-        return (document.getElementById("secErr").textContent = "Password update hook connect nahi hai.");
-      }
+      if (!emailUpdatedForSession) return (document.getElementById("secErr").textContent = "Pehle Email update karein.");
+      if (p1.length < 6 || p1 !== p2) return (document.getElementById("secErr").textContent = "Password min 6 chars aur match hona chahiye.");
       try {
         await window.mduPortal.updateAccountPassword(p1);
-        document.getElementById("secMsg").textContent = "Password successfully update ho gaya.";
-      } catch (err) {
-        document.getElementById("secErr").textContent = err.message || "Password update failed.";
-      }
+        document.getElementById("secMsg").textContent = "Password update ho gaya.";
+      } catch (err) { document.getElementById("secErr").textContent = err.message || "Password update failed."; }
     });
 
     sendResetMailBtn.addEventListener("click", async () => {
       const email = secEmailEl.value.trim();
       document.getElementById("secErr").textContent = "";
-      if (!emailUpdatedForSession) return (document.getElementById("secErr").textContent = "Pehle Step 1 mein Email update karein.");
-      if (typeof window.mduPortal?.sendPasswordReset !== "function") {
-        return (document.getElementById("secErr").textContent = "Password reset hook connect nahi hai.");
-      }
+      if (!emailUpdatedForSession) return (document.getElementById("secErr").textContent = "Pehle Email update karein.");
       try {
         await window.mduPortal.sendPasswordReset(email);
-        document.getElementById("secMsg").textContent = `Password reset link ${email} par bhej diya gaya hai.`;
-      } catch (err) {
-        document.getElementById("secErr").textContent = err.message || "Reset mail bhejne mein error aaya.";
-      }
+        document.getElementById("secMsg").textContent = `Reset link ${email} par bhej diya gaya hai.`;
+      } catch (err) { document.getElementById("secErr").textContent = err.message || "Reset mail failed."; }
     });
 
     document.getElementById("loginForm").addEventListener("submit", async (e) => {
@@ -367,9 +326,7 @@
       document.getElementById("loginError").textContent = "";
       try {
         await loginCenter(document.getElementById("username").value.trim(), document.getElementById("password").value);
-      } catch (err) {
-        document.getElementById("loginError").textContent = err.message || "Login failed";
-      }
+      } catch (err) { document.getElementById("loginError").textContent = err.message || "Login failed"; }
     });
 
     document.getElementById("logoutBtn").addEventListener("click", async () => {
