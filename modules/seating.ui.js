@@ -133,10 +133,9 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       .seating-hdr-right { font-size: 12.5px; font-weight: 700; white-space: nowrap; text-align: right; }
       .seating-code-line { display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; line-height: 1.35; border-bottom: 1.5px solid #000; padding-bottom: 5px; margin-bottom: 6px; }
       .seating-code-row { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .seating-row-hdr-line { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 700; border-bottom: 1.5px solid #000; padding-bottom: 4px; margin-bottom: 6px; }
-      .seating-row-hdr-line span { flex: 1; text-align: center; }
-      .seating-rolls-flow { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; line-height: 1.45; }
-      .seating-rolls-flow b { font-size: 14px; }
+      .seating-head-line { font-size: 13px; font-weight: 700; border-bottom: 1.5px solid #000; padding-bottom: 4px; margin-bottom: 6px; }
+      .seating-rolls-text { font-size: 13.5px; line-height: 1.5; word-spacing: 6px; }
+      .seating-rolls-text b { font-size: 14px; }
       .code-order-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px; margin-top: 8px; }
       .code-order-card { border: 1px solid #cbd5e1; border-radius: 7px; padding: 8px 10px; background: #fff; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
     </style>
@@ -441,8 +440,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     );
 
     const paperSummary = new Map();
-    const byRow = new Map();
-    let maxRow = roomObj?.rows?.length || 4;
+    const maxRow = Math.max(roomObj?.rows?.length || 4, ...orderedRecs.map((st) => Number(st.row) || 1));
 
     orderedRecs.forEach((st) => {
       const meta = studentLookup.byRollCode.get(seatPairKey(st.roll, st.code)) || studentLookup.byCode.get(st.code) || {};
@@ -450,44 +448,30 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       const sem = st.sem || meta.sem || "-";
       const subject = st.subject || meta.subject || "-";
       const key = `${course}_${sem}_${st.code}`;
-      const p = paperSummary.get(key) || { course, sem, subject, code: st.code, rolls: [] };
-      p.rolls.push(st.roll);
+      const p = paperSummary.get(key) || { course, sem, subject, code: st.code, count: 0 };
+      p.count += 1;
       paperSummary.set(key, p);
-
-      const rIdx = Math.max(1, Number(st.row) || 1);
-      maxRow = Math.max(maxRow, rIdx);
-      if (!byRow.has(rIdx)) byRow.set(rIdx, []);
-      byRow.get(rIdx).push(st.roll);
     });
 
     const summaryHtml = [...paperSummary.values()]
-      .map((p) => {
-        const range = p.rolls.length > 1 ? `${p.rolls[0]}–${p.rolls[p.rolls.length - 1]}` : (p.rolls[0] || "");
-        return `<div class="seating-code-row"><b>${esc(p.course)}</b> (Sem ${esc(p.sem)}) • QPID <b>${esc(p.code)}</b> (${p.rolls.length}) - ${esc(p.subject)} [${esc(range)}]</div>`;
-      })
+      .map((p) => `<div class="seating-code-row"><b>${esc(p.course)}</b> (Sem ${esc(p.sem)}) • <b>${esc(p.code)} (${p.count})</b> - ${esc(p.subject)}</div>`)
       .join("");
 
-    const rowHeadersHtml = Array.from({ length: maxRow }, (_, i) => {
-      const rNo = i + 1;
-      const rolls = byRow.get(rNo) || [];
-      const span = rolls.length ? `${rolls[0]}–${rolls[rolls.length - 1]} (${rolls.length})` : "0";
-      return `<span>Row ${rNo}: ${esc(span)}</span>`;
-    }).join("");
-
-    const rollsFlowHtml = orderedRecs
-      .map((st) => `<span><b>${esc(st.roll)}</b> <small>(${esc(st.code)})</small></span>`)
-      .join("");
+    const headText = Array.from({ length: maxRow }, (_, i) => `Row ${i + 1} (Roll - Code)`).join(" &nbsp;|&nbsp; ");
+    const rollsText = orderedRecs
+      .map((st) => `<b>${esc(st.roll)}</b> (${esc(st.code)})`)
+      .join(", ");
 
     return `
       <div class="seating-page-sheet">
         <div class="seating-sheet-hdr">
-          <div class="seating-hdr-left">${esc(formatRoomTitle(rName))} | Strength: ${orderedRecs.length}</div>
+          <div class="seating-hdr-left">${esc(formatRoomTitle(rName))} | Total Strength: ${orderedRecs.length}</div>
           <div class="seating-hdr-center">${esc(college)} (${esc(centre)})</div>
-          <div class="seating-hdr-right">${esc(fmtDate(activeDate))} | ${esc(activeShift)}</div>
+          <div class="seating-hdr-right">Date: ${esc(fmtDate(activeDate))} | ${esc(activeShift)}</div>
         </div>
         <div class="seating-code-line">${summaryHtml}</div>
-        <div class="seating-row-hdr-line">${rowHeadersHtml}</div>
-        <div class="seating-rolls-flow">${rollsFlowHtml}</div>
+        <div class="seating-head-line">${headText}</div>
+        <div class="seating-rolls-text">${rollsText}</div>
       </div>
     `;
   }
@@ -719,10 +703,8 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     for (let i = 0; i < sheets.length; i += chunkSize) {
       const chunk = sheets.slice(i, i + chunkSize).join("");
       const isLast = i + chunkSize >= sheets.length;
-      const countInPage = Math.min(chunkSize, sheets.length - i);
-      const layoutClass = countInPage >= 4 ? "seat-print-page compact" : "seat-print-page";
       pagesHtml.push(
-        `<div class="${layoutClass}" style="${isLast ? "" : "page-break-after:always;"}">${chunk}</div>`
+        `<div class="seat-print-page" style="${isLast ? "" : "page-break-after:always;"}">${chunk}</div>`
       );
     }
 
@@ -732,7 +714,6 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       body{font-family:Arial,sans-serif;color:#000;margin:0;}
       .seat-print-page{min-height:calc(100vh - 12mm);display:flex;flex-direction:column;justify-content:space-evenly;gap:8px;box-sizing:border-box;}
       .seat-print-page:last-child{page-break-after:auto;}
-      .seat-print-page.compact{justify-content:flex-start;gap:6px;}
       .seating-page-sheet{border:1.8px solid #000;padding:8px 10px;page-break-inside:avoid;}
       .seating-sheet-hdr{display:flex;align-items:baseline;justify-content:space-between;gap:10px;border-bottom:1.5px solid #000;padding-bottom:4px;margin-bottom:5px;}
       .seating-hdr-left{font-size:15px;font-weight:700;white-space:nowrap;}
@@ -740,10 +721,9 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       .seating-hdr-right{font-size:12.5px;font-weight:700;white-space:nowrap;text-align:right;}
       .seating-code-line{display:flex;flex-direction:column;gap:2px;font-size:12.5px;line-height:1.35;border-bottom:1.5px solid #000;padding-bottom:5px;margin-bottom:6px;}
       .seating-code-row{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-      .seating-row-hdr-line{display:flex;justify-content:space-between;gap:8px;font-size:13px;font-weight:700;border-bottom:1.5px solid #000;padding-bottom:4px;margin-bottom:6px;}
-      .seating-row-hdr-line span{flex:1;text-align:center;}
-      .seating-rolls-flow{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:13px;line-height:1.45;}
-      .seating-rolls-flow b{font-size:14px;}
+      .seating-head-line{font-size:13px;font-weight:700;border-bottom:1.5px solid #000;padding-bottom:4px;margin-bottom:6px;}
+      .seating-rolls-text{font-size:13.5px;line-height:1.5;word-spacing:6px;}
+      .seating-rolls-text b{font-size:14px;}
     </style></head><body>${pagesHtml.join("") || builtHtml}<script>setTimeout(()=>window.print(),300)<\/script></body></html>`);
     w.document.close();
   });
