@@ -7,25 +7,15 @@ import {
   normalizeRows,
   rowsCapacity
 } from "../services/rooms.service.js";
-import {
-  subscribeCenterSection,
-  getMyCentreCode,
-  saveCenterRecord
-} from "../services/center-db.service.js";
+import { subscribeCenterSection, getMyCentreCode, saveCenterRecord } from "../services/center-db.service.js";
 import { ref, set, remove, get } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { rtdb } from "../config/firebase-config.js";
-import {
-  normalizeDateISO,
-  loadExamDayStudents
-} from "../services/seating.service.js";
+import { normalizeDateISO, loadExamDayStudents } from "../services/seating.service.js";
 import { frameKey, normShift, saveFrameModuleLock } from "../services/master-control.service.js";
 
 function esc(v) {
   return String(v ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
 function fmtDate(iso) {
@@ -35,9 +25,7 @@ function fmtDate(iso) {
 
 function parseAnyDateISO(raw) {
   if (!raw) return "";
-  if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
-    return raw.toISOString().slice(0, 10);
-  }
+  if (raw instanceof Date && !Number.isNaN(raw.getTime())) return raw.toISOString().slice(0, 10);
   const s = String(raw).trim().slice(0, 10);
   const dmy = s.match(/^(\d{2})[-\/](\d{2})[-\/](\d{4})$/);
   if (dmy) return `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
@@ -52,8 +40,7 @@ function normRoomCompare(r) {
 function formatRoomHeading(rName) {
   const raw = String(rName ?? "").trim();
   if (!raw) return "Room";
-  if (/^room\b/i.test(raw)) return raw;
-  return `Room No. ${raw}`;
+  return /^room\b/i.test(raw) ? raw : `Room No. ${raw}`;
 }
 
 function cleanCode(v) {
@@ -67,9 +54,7 @@ function toBool(v) {
 function normalizeRecordsArray(rawRecords) {
   const list = Array.isArray(rawRecords)
     ? rawRecords
-    : rawRecords && typeof rawRecords === "object"
-      ? Object.values(rawRecords)
-      : [];
+    : rawRecords && typeof rawRecords === "object" ? Object.values(rawRecords) : [];
 
   return list
     .filter((r) => r && typeof r === "object")
@@ -95,80 +80,48 @@ function matchesFrameKey(keyStr, targetISO, targetShift) {
   const shShort = sh === "morning" ? "m" : "e";
   return new Set([
     frameKey(targetISO, targetShift).toLowerCase(),
-    `${targetISO}_${sh}`,
-    `${targetISO}-${sh}`,
-    `${targetISO}|${sh}`,
-    `${targetISO}_${shShort}`,
-    `${dmyDash}_${sh}`,
-    `${dmyDash}-${sh}`,
-    `${dmyDash} (${sh})`,
-    `${dmySlash}_${sh}`,
-    `${dmySlash} (${sh})`
+    `${targetISO}_${sh}`, `${targetISO}-${sh}`, `${targetISO}|${sh}`, `${targetISO}_${shShort}`,
+    `${dmyDash}_${sh}`, `${dmyDash}-${sh}`, `${dmyDash} (${sh})`, `${dmySlash}_${sh}`, `${dmySlash} (${sh})`
   ]).has(k);
 }
 
 function findPlanInSeatingPlans(raw, targetISO, targetShift) {
   if (!raw || typeof raw !== "object") return null;
-
-  // 1. Direct / case-insensitive frameKey match
   for (const [k, v] of Object.entries(raw)) {
     if (!v || typeof v !== "object") continue;
     if (matchesFrameKey(k, targetISO, targetShift)) {
       const recs = normalizeRecordsArray(v.records ?? v.seatMatrix ?? v);
-      if (recs.length) {
-        return {
-          records: recs,
-          roomCopiesMap: v.roomCopiesMap && typeof v.roomCopiesMap === "object" ? v.roomCopiesMap : {}
-        };
-      }
+      if (recs.length) return { records: recs, roomCopiesMap: v.roomCopiesMap || {} };
     }
   }
-
-  // 2. Date + Shift field match inside entries
   for (const [, v] of Object.entries(raw)) {
     if (!v || typeof v !== "object") continue;
     const vDate = parseAnyDateISO(v.date ?? v.Date ?? v.examDate ?? "");
     const vShift = v.shift ?? v.Shift ? normShift(v.shift ?? v.Shift) : "";
     if (vDate === targetISO && (!vShift || vShift === targetShift)) {
       const recs = normalizeRecordsArray(v.records ?? v.seatMatrix ?? v);
-      if (recs.length) {
-        return {
-          records: recs,
-          roomCopiesMap: v.roomCopiesMap && typeof v.roomCopiesMap === "object" ? v.roomCopiesMap : {}
-        };
-      }
+      if (recs.length) return { records: recs, roomCopiesMap: v.roomCopiesMap || {} };
     }
   }
-
-  // 3. Nested date -> shift
   for (const [k, v] of Object.entries(raw)) {
     if (!v || typeof v !== "object") continue;
     if (parseAnyDateISO(k) === targetISO) {
       const node = v[targetShift] || v[targetShift.toLowerCase()] || v;
       const recs = normalizeRecordsArray(node?.records ?? node?.seatMatrix ?? node);
-      if (recs.length) {
-        return {
-          records: recs,
-          roomCopiesMap: node?.roomCopiesMap && typeof node.roomCopiesMap === "object" ? node.roomCopiesMap : {}
-        };
-      }
+      if (recs.length) return { records: recs, roomCopiesMap: node?.roomCopiesMap || {} };
     }
   }
-
   return null;
 }
 
 function extractLegacySeatingRows(raw, targetISO, targetShift, currentUser) {
   if (!raw || typeof raw !== "object") return [];
   const uTarget = String(currentUser || "").trim().toLowerCase();
-  const allRows = [];
-  const userRows = [];
-
+  const allRows = [], userRows = [];
   const walk = (node) => {
     if (!node || typeof node !== "object") return;
     if (Array.isArray(node)) return node.forEach(walk);
-    const hasRowFields = (node.RollNumber ?? node.roll) !== undefined && (node.RoomNo ?? node.room) !== undefined;
-    if (hasRowFields) {
+    if ((node.RollNumber ?? node.roll) !== undefined && (node.RoomNo ?? node.room) !== undefined) {
       const rDate = parseAnyDateISO(node.Date ?? node.date ?? "");
       const rShift = normShift(node.Shift ?? node.shift ?? "Morning");
       if (rDate === targetISO && rShift === targetShift) {
@@ -181,40 +134,23 @@ function extractLegacySeatingRows(raw, targetISO, targetShift, currentUser) {
     }
     Object.values(node).forEach(walk);
   };
-
   walk(raw);
   return userRows.length ? userRows : allRows;
 }
 
-function extractLockFlag(raw, targetISO, targetShift, currentUser, cachedLocks) {
-  const uTarget = String(currentUser || "").trim().toLowerCase();
-
-  if (raw && typeof raw === "object") {
-    const checkNode = (node) => {
-      if (!node || typeof node !== "object") return false;
-      const val = node.seating ?? node.locked ?? node.isLocked;
-      return toBool(val);
-    };
-    for (const [k, v] of Object.entries(raw)) {
-      if (matchesFrameKey(k, targetISO, targetShift) && checkNode(v)) return true;
-      if (parseAnyDateISO(k) === targetISO && v && typeof v === "object") {
-        const shNode = v[targetShift] || v[targetShift.toLowerCase()];
-        if (checkNode(shNode) || checkNode(v)) return true;
-      }
+function extractLockFlag(raw, targetISO, targetShift) {
+  if (!raw || typeof raw !== "object") return false;
+  const checkNode = (node) => {
+    if (!node || typeof node !== "object") return false;
+    return toBool(node.seating ?? node.locked ?? node.isLocked);
+  };
+  for (const [k, v] of Object.entries(raw)) {
+    if (matchesFrameKey(k, targetISO, targetShift) && checkNode(v)) return true;
+    if (parseAnyDateISO(k) === targetISO && v && typeof v === "object") {
+      const shNode = v[targetShift] || v[targetShift.toLowerCase()];
+      if (checkNode(shNode) || checkNode(v)) return true;
     }
   }
-
-  if (Array.isArray(cachedLocks)) {
-    const match = cachedLocks.find((r) => {
-      const d = parseAnyDateISO(r.Date ?? r.date ?? "");
-      const s = normShift(r.Shift ?? r.shift ?? "Morning");
-      const mKey = String(r.ModuleKey ?? r.moduleKey ?? "").trim().toLowerCase();
-      const u = String(r.Username ?? r.username ?? "").trim().toLowerCase();
-      return d === targetISO && s === targetShift && mKey === "seating" && (!uTarget || !u || u === uTarget);
-    });
-    if (match) return toBool(match.IsLocked ?? match.locked);
-  }
-
   return false;
 }
 
@@ -224,39 +160,14 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
   let isLocked = false;
   let loadSeq = 0;
 
-  const cacheKey = `mdu_seating_cache_${String(username || "default").toLowerCase()}`;
-  let cachedWorkbook = (() => {
-    try {
-      return JSON.parse(localStorage.getItem(cacheKey) || "null") || { seatingRows: [], locks: [] };
-    } catch (_) {
-      return { seatingRows: [], locks: [] };
-    }
-  })();
-
-  let masterRooms = [];
-  let shiftOverrides = {};
-
-  let dayStudents = [];
-  let studentMetaByRollCode = new Map();
-  let studentMetaByCode = new Map();
-  let pendingStudents = [];
-  let seatingRecords = [];
+  let masterRooms = [], shiftOverrides = {};
+  let dayStudents = [], pendingStudents = [], seatingRecords = [];
+  let studentMetaByRollCode = new Map(), studentMetaByCode = new Map();
+  let latestPlansRaw = null, latestLegacyRowsRaw = null, latestLocksRaw = null;
+  let roomCopiesMap = {}, roomSingleHtmlMap = {}, builtHtml = "";
   let planSourceLabel = "None";
 
-  let latestPlansRaw = null;
-  let latestLegacyRowsRaw = null;
-  let latestLocksRaw = null;
-
-  let roomCopiesMap = {};
-  let roomSingleHtmlMap = {};
-  let builtHtml = "";
-
-  let unsubRooms = null;
-  let unsubOverrides = null;
-  let unsubPlans = null;
-  let unsubLegacyPlans = null;
-  let unsubLocks = null;
-  let unsubFrame = null;
+  let unsubRooms = null, unsubOverrides = null, unsubPlans = null, unsubLegacy = null, unsubLocks = null, unsubFrame = null;
   let destroyed = false;
 
   container.innerHTML = `
@@ -275,7 +186,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
 
     <div class="subbox row" style="justify-content:space-between;">
       <div class="row">
-        <h3 style="margin:0;">2. Seating Plan Studio (Room Setup + Allocation)</h3>
+        <h3 style="margin:0;">2. Seating Plan Studio</h3>
         <span id="seatFrameBadge" class="badge badge-base">${esc(fmtDate(activeDate))} (${esc(activeShift)})</span>
         <span id="seatLockBadge" class="badge badge-base">Unlocked</span>
         <span id="seatSavedBadge" class="badge badge-base">No Saved Plan</span>
@@ -287,9 +198,6 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
           <option value="Evening" ${activeShift === "Evening" ? "selected" : ""}>Evening</option>
         </select>
         <button type="button" id="seatLoadBtn" class="secondary">Load Data</button>
-        <label class="small">Legacy Excel:
-          <input type="file" id="spRestoreFile" accept=".xlsx,.xls" style="max-width:155px;" />
-        </label>
         <button type="button" id="seatSaveBtn">Save Seating Plan</button>
         <button type="button" id="seatLockBtn" class="warn">Lock Module</button>
       </div>
@@ -301,12 +209,10 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     <div class="seat-stack">
       <div class="seat-panel">
         <h4 style="margin:0 0 8px 0;">Rooms &amp; Shift Layout</h4>
-        <div class="subbox">
-          <div class="row">
-            <strong class="small">Override:</strong>
-            <select id="stOvRoom" style="flex:1;min-width:200px;"><option value="">Pick Room for Override</option></select>
-            <button type="button" id="stResetOvBtn" class="warn">Reset Override</button>
-          </div>
+        <div class="subbox row">
+          <strong class="small">Override:</strong>
+          <select id="stOvRoom" style="flex:1;min-width:200px;"><option value="">Pick Room for Override</option></select>
+          <button type="button" id="stResetOvBtn" class="warn">Reset Override</button>
         </div>
         <form id="stRoomForm" class="subbox">
           <input id="stRoomId" type="hidden" />
@@ -338,7 +244,6 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
           <button type="button" id="spClearBtn" class="ghost">Clear Rough Plan</button>
         </div>
         <div id="spRoomMeta" class="small" style="margin-top:8px;color:#475569;"></div>
-
         <div class="row" style="margin-top:10px;justify-content:space-between;">
           <div class="row">
             <span class="badge badge-base" id="spTotalBadge">Loaded: 0</span>
@@ -353,7 +258,6 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
             <button type="button" id="spExcelBtn" class="secondary">Download Excel (.xlsx)</button>
           </div>
         </div>
-
         <div id="spCopiesList" class="row" style="margin-top:10px;"></div>
       </div>
     </div>
@@ -385,7 +289,6 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       return `<label class="small fw-bold">R${i + 1}: <input type="number" min="0" class="st-row-cap" value="${esc(val)}" style="width:68px;" /></label>`;
     }).join("");
   }
-
   function readRowInputs() {
     return Array.from(rowInputsEl.querySelectorAll(".st-row-cap")).map((el) => Math.max(0, Number(el.value) || 0));
   }
@@ -395,15 +298,13 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       const ov = shiftOverrides[b.id];
       const rows = ov ? normalizeRows(ov.Row ?? ov.rows ?? b.rows) : b.rows;
       const capacity = ov ? Number(ov.Capacity ?? ov.capacity ?? rowsCapacity(rows)) : b.capacity;
-      return { id: b.id, roomName: b.roomName, baseCapacity: b.capacity, baseRows: b.rows, capacity, rows, isOverride: Boolean(ov) };
+      return { id: b.id, roomName: b.roomName, capacity, rows, isOverride: Boolean(ov) };
     });
   }
-
   function findRoomConfig(rName) {
     const eff = getEffectiveRooms();
     return eff.find((r) => r.roomName === rName) || eff.find((r) => normRoomCompare(r.roomName) === normRoomCompare(rName)) || null;
   }
-
   function fillRoomForm(roomId) {
     const base = masterRooms.find((r) => r.id === roomId);
     if (!base) return;
@@ -471,28 +372,16 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       ? effRooms.map((r) => `<option value="${esc(r.roomName)}">${esc(r.roomName)} (${esc(r.capacity)} seats)</option>`).join("")
       : `<option value="">Add Room Above First</option>`;
     if (prev && effRooms.some((r) => r.roomName === prev)) sel.value = prev;
-    updateRoomMeta();
-  }
-
-  function updateRoomMeta() {
-    const rName = container.querySelector("#spRoomSelect").value;
-    const room = findRoomConfig(rName);
-    container.querySelector("#spRoomMeta").textContent = room
-      ? `Selected: ${formatRoomHeading(room.roomName)} | Capacity: ${room.capacity} | Rows: [${(room.rows || []).join(", ")}]`
-      : "";
+    container.querySelector("#spRoomMeta").textContent = (() => {
+      const rm = findRoomConfig(sel.value);
+      return rm ? `Selected: ${formatRoomHeading(rm.roomName)} | Capacity: ${rm.capacity} | Rows: [${(rm.rows || []).join(", ")}]` : "";
+    })();
   }
 
   function enrichRecordsWithStudentMeta(records) {
     return (records || []).map((rec) => {
-      const mExact = studentMetaByRollCode.get(`${rec.roll}_${rec.code}`);
-      const mCode = studentMetaByCode.get(rec.code);
-      const m = mExact || mCode || {};
-      return {
-        ...rec,
-        course: rec.course || m.course || "",
-        sem: rec.sem || m.sem || "",
-        subject: rec.subject || m.subject || ""
-      };
+      const m = studentMetaByRollCode.get(`${rec.roll}_${rec.code}`) || studentMetaByCode.get(rec.code) || {};
+      return { ...rec, course: rec.course || m.course || "", sem: rec.sem || m.sem || "", subject: rec.subject || m.subject || "" };
     });
   }
 
@@ -519,13 +408,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     const codeGroups = new Map();
     enrichedRows.forEach((st) => {
       const code = st.code || "N/A";
-      const prev = codeGroups.get(code) || {
-        code,
-        course: st.course || "",
-        sem: st.sem || "",
-        subject: st.subject || "",
-        count: 0
-      };
+      const prev = codeGroups.get(code) || { code, course: st.course || "", sem: st.sem || "", subject: st.subject || "", count: 0 };
       if (!prev.course && st.course) prev.course = st.course;
       if (!prev.sem && st.sem) prev.sem = st.sem;
       if (!prev.subject && st.subject) prev.subject = st.subject;
@@ -544,8 +427,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
 
     const matrix = {};
     enrichedRows.forEach((st) => {
-      const rIdx = (Number(st.row) || 1) - 1;
-      const bIdx = (Number(st.bench) || 1) - 1;
+      const rIdx = (Number(st.row) || 1) - 1, bIdx = (Number(st.bench) || 1) - 1;
       if (!matrix[rIdx]) matrix[rIdx] = {};
       matrix[rIdx][bIdx] = st;
     });
@@ -627,23 +509,9 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
         roomCopiesMap = {};
         planSourceLabel = "RTDB Seating_State_Store";
       } else {
-        const uTarget = String(username || "").trim().toLowerCase();
-        const cachedRows = (cachedWorkbook.seatingRows || []).filter((r) => {
-          const d = parseAnyDateISO(r.Date ?? r.date ?? "");
-          const s = normShift(r.Shift ?? r.shift ?? "Morning");
-          const u = String(r.Username ?? r.username ?? "").trim().toLowerCase();
-          return d === activeDate && s === activeShift && (!uTarget || !u || u === uTarget);
-        });
-        const normCached = normalizeRecordsArray(cachedRows);
-        if (normCached.length > 0) {
-          seatingRecords = enrichRecordsWithStudentMeta(normCached);
-          roomCopiesMap = {};
-          planSourceLabel = "Excel Fallback";
-        } else {
-          seatingRecords = [];
-          roomCopiesMap = {};
-          planSourceLabel = "None";
-        }
+        seatingRecords = [];
+        roomCopiesMap = {};
+        planSourceLabel = "None";
       }
     }
     rebuildPending();
@@ -655,30 +523,27 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     badge.className = isLocked ? "badge badge-ov" : "badge badge-base";
     badge.textContent = isLocked ? "Locked" : "Unlocked";
     container.querySelector("#seatLockBtn").textContent = isLocked ? "Unlock Module" : "Lock Module";
-    container.querySelector("#seatSaveBtn").disabled = isLocked;
-    container.querySelector("#spAddRoomBtn").disabled = isLocked;
-    container.querySelector("#spClearBtn").disabled = isLocked;
-    container.querySelector("#stSaveMasterRoomBtn").disabled = isLocked;
-    container.querySelector("#stSaveShiftRoomBtn").disabled = isLocked;
-    container.querySelector("#stResetOvBtn").disabled = isLocked;
+    ["#seatSaveBtn", "#spAddRoomBtn", "#spClearBtn", "#stSaveMasterRoomBtn", "#stSaveShiftRoomBtn", "#stResetOvBtn"]
+      .forEach((sel) => { container.querySelector(sel).disabled = isLocked; });
     renderPlanPreview();
   }
 
   async function fetchDirectFromDatabase() {
     try {
       const centreCode = await getMyCentreCode();
-      const [plansSnap, legacySnap, locksSnap, studentsSnap] = await Promise.all([
+      const [plansSnap, legacySnap1, legacySnap2, locksSnap, studentsSnap] = await Promise.all([
         get(ref(rtdb, `centers/${centreCode}/seatingPlans`)).catch(() => null),
         get(ref(rtdb, `centers/${centreCode}/Seating_State_Store`)).catch(() => null),
+        get(ref(rtdb, `centers/${centreCode}/seating_state_store`)).catch(() => null),
         get(ref(rtdb, `centers/${centreCode}/locks`)).catch(() => null),
         get(ref(rtdb, `centers/${centreCode}/students`)).catch(() => null)
       ]);
       if (plansSnap?.exists()) latestPlansRaw = plansSnap.val();
-      if (legacySnap?.exists()) latestLegacyRowsRaw = legacySnap.val();
+      if (legacySnap1?.exists()) latestLegacyRowsRaw = legacySnap1.val();
+      else if (legacySnap2?.exists()) latestLegacyRowsRaw = legacySnap2.val();
       if (locksSnap?.exists()) latestLocksRaw = locksSnap.val();
       if (studentsSnap?.exists()) {
-        const mapRC = new Map();
-        const mapC = new Map();
+        const mapRC = new Map(), mapC = new Map();
         Object.values(studentsSnap.val() || {}).forEach((st) => {
           if (!st || typeof st !== "object") return;
           const roll = cleanCode(st.roll ?? st["Roll No"] ?? st.RollNo ?? "");
@@ -703,16 +568,12 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     seatShiftInput.value = activeShift;
     container.querySelector("#seatFrameBadge").textContent = `${fmtDate(activeDate)} (${activeShift})`;
 
-    if (forceFetch) {
-      seatLoadBtn.disabled = true;
-      seatLoadBtn.textContent = "Loading...";
-    }
-
+    if (forceFetch) { seatLoadBtn.disabled = true; seatLoadBtn.textContent = "Loading..."; }
     try {
       if (forceFetch) await fetchDirectFromDatabase();
       if (destroyed || mySeq !== loadSeq) return;
 
-      isLocked = extractLockFlag(latestLocksRaw, activeDate, activeShift, username, cachedWorkbook.locks);
+      isLocked = extractLockFlag(latestLocksRaw, activeDate, activeShift);
       applyLock();
       applySavedPlansFromSources();
 
@@ -720,28 +581,16 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       if (destroyed || mySeq !== loadSeq) return;
       dayStudents = Array.isArray(dayRes?.students) ? dayRes.students : [];
       dayStudents.forEach((st) => {
-        const roll = cleanCode(st.roll);
-        const code = cleanCode(st.code);
-        const meta = {
-          course: String(st.course || "").trim(),
-          sem: String(st.sem || "").trim(),
-          subject: String(st.subject || "").trim()
-        };
-        if (roll && code && !studentMetaByRollCode.has(`${roll}_${code}`)) {
-          studentMetaByRollCode.set(`${roll}_${code}`, meta);
-        }
-        if (code && !studentMetaByCode.has(code)) {
-          studentMetaByCode.set(code, meta);
-        }
+        const roll = cleanCode(st.roll), code = cleanCode(st.code);
+        const meta = { course: String(st.course || "").trim(), sem: String(st.sem || "").trim(), subject: String(st.subject || "").trim() };
+        if (roll && code && !studentMetaByRollCode.has(`${roll}_${code}`)) studentMetaByRollCode.set(`${roll}_${code}`, meta);
+        if (code && !studentMetaByCode.has(code)) studentMetaByCode.set(code, meta);
       });
       onCounts?.({ students: dayStudents.length });
       rebuildPending();
       renderPlanPreview();
     } finally {
-      if (forceFetch && !destroyed && mySeq === loadSeq) {
-        seatLoadBtn.disabled = false;
-        seatLoadBtn.textContent = "Load Data";
-      }
+      if (forceFetch && !destroyed && mySeq === loadSeq) { seatLoadBtn.disabled = false; seatLoadBtn.textContent = "Load Data"; }
     }
 
     unsubOverrides?.();
@@ -759,34 +608,10 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     bindFrame({ forceFetch: true });
   });
 
-  container.querySelector("#spRestoreFile").addEventListener("change", (ev) => {
-    const file = ev.target.files?.[0];
-    if (!file || typeof window.XLSX === "undefined") return;
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      try {
-        const wb = window.XLSX.read(new Uint8Array(e.target.result), { type: "array" });
-        const seatingRows = wb.Sheets?.Seating_State_Store
-          ? window.XLSX.utils.sheet_to_json(wb.Sheets.Seating_State_Store, { defval: "" })
-          : [];
-        const locks = wb.Sheets?.Locks_Master
-          ? window.XLSX.utils.sheet_to_json(wb.Sheets.Locks_Master, { defval: "" })
-          : [];
-        cachedWorkbook = { seatingRows, locks };
-        try { localStorage.setItem(cacheKey, JSON.stringify(cachedWorkbook)); } catch (_) {}
-        bindFrame({ forceFetch: false });
-        setOk(`Excel se ${seatingRows.length} seating rows aur ${locks.length} locks load ho gaye.`);
-      } catch (err) { setErr(err.message || "Excel load failed."); }
-    };
-    reader.readAsArrayBuffer(file);
-  });
-
   rowsCountEl.addEventListener("change", () => renderRowInputs(readRowInputs()));
   ovRoomEl.addEventListener("change", () => ovRoomEl.value && fillRoomForm(ovRoomEl.value));
   container.querySelector("#stClearRoomBtn").addEventListener("click", () => {
-    container.querySelector("#stRoomForm").reset();
-    container.querySelector("#stRoomId").value = "";
-    renderRowInputs([8, 8, 7, 7]);
+    container.querySelector("#stRoomForm").reset(); container.querySelector("#stRoomId").value = ""; renderRowInputs([8, 8, 7, 7]);
   });
 
   container.querySelector("#stRoomForm").addEventListener("submit", async (e) => {
@@ -821,7 +646,11 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     } catch (err) { setErr(err.message); }
   });
 
-  container.querySelector("#spRoomSelect").addEventListener("change", updateRoomMeta);
+  container.querySelector("#spRoomSelect").addEventListener("change", () => {
+    const rm = findRoomConfig(container.querySelector("#spRoomSelect").value);
+    container.querySelector("#spRoomMeta").textContent = rm
+      ? `Selected: ${formatRoomHeading(rm.roomName)} | Capacity: ${rm.capacity} | Rows: [${(rm.rows || []).join(", ")}]` : "";
+  });
 
   container.querySelector("#spAddRoomBtn").addEventListener("click", () => {
     if (isLocked) return setErr("Module locked hai.");
@@ -832,16 +661,12 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     if (!pendingStudents.length) return setErr("Remaining students 0 hain.");
 
     const caps = room.rows?.length ? room.rows : [7, 7, 7, 7];
-    const totalCap = caps.reduce((a, b) => a + b, 0);
-    const slice = pendingStudents.splice(0, totalCap);
+    const slice = pendingStudents.splice(0, caps.reduce((a, b) => a + b, 0));
     let idx = 0;
     caps.forEach((cap, rIdx) => {
       for (let bIdx = 0; bIdx < cap && idx < slice.length; bIdx++, idx++) {
         const st = slice[idx];
-        seatingRecords.push({
-          roll: st.roll, code: st.code, course: st.course || "", sem: st.sem || "", subject: st.subject || "",
-          room: room.roomName, row: rIdx + 1, bench: bIdx + 1
-        });
+        seatingRecords.push({ roll: st.roll, code: st.code, course: st.course || "", sem: st.sem || "", subject: st.subject || "", room: room.roomName, row: rIdx + 1, bench: bIdx + 1 });
       }
     });
     roomCopiesMap[room.roomName] = Number(container.querySelector("#spCopies").value) || 2;
@@ -853,11 +678,8 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
 
   container.querySelector("#spClearBtn").addEventListener("click", () => {
     if (isLocked) return setErr("Module locked hai.");
-    seatingRecords = [];
-    roomCopiesMap = {};
-    planSourceLabel = "Cleared";
-    rebuildPending();
-    renderPlanPreview();
+    seatingRecords = []; roomCopiesMap = {}; planSourceLabel = "Cleared";
+    rebuildPending(); renderPlanPreview();
     setOk("Rough seating plan cleared.");
   });
 
@@ -866,8 +688,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     const centreCode = await getMyCentreCode();
     const fk = frameKey(activeDate, activeShift);
     await set(ref(rtdb, `centers/${centreCode}/seatingPlans/${fk}`), {
-      date: activeDate, shift: activeShift, username,
-      records: seatingRecords, roomCopiesMap, updatedAt: new Date().toISOString()
+      date: activeDate, shift: activeShift, username, records: seatingRecords, roomCopiesMap, updatedAt: new Date().toISOString()
     });
     planSourceLabel = "RTDB seatingPlans";
     renderPlanPreview();
@@ -901,31 +722,10 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
   });
 
   renderRowInputs([8, 8, 7, 7]);
-  unsubRooms = subscribeRoomsMaster((list) => {
-    if (destroyed) return;
-    masterRooms = list || [];
-    renderRooms();
-    renderPlanPreview();
-  });
-
-  unsubPlans = subscribeCenterSection("seatingPlans", (raw) => {
-    if (destroyed) return;
-    latestPlansRaw = raw || null;
-    applySavedPlansFromSources();
-  });
-
-  unsubLegacyPlans = subscribeCenterSection("Seating_State_Store", (raw) => {
-    if (destroyed) return;
-    latestLegacyRowsRaw = raw || null;
-    applySavedPlansFromSources();
-  });
-
-  unsubLocks = subscribeCenterSection("locks", (raw) => {
-    if (destroyed) return;
-    latestLocksRaw = raw || null;
-    isLocked = extractLockFlag(latestLocksRaw, activeDate, activeShift, username, cachedWorkbook.locks);
-    applyLock();
-  });
+  unsubRooms = subscribeRoomsMaster((list) => { if (!destroyed) { masterRooms = list || []; renderRooms(); renderPlanPreview(); } });
+  unsubPlans = subscribeCenterSection("seatingPlans", (raw) => { if (!destroyed) { latestPlansRaw = raw || null; applySavedPlansFromSources(); } });
+  unsubLegacy = subscribeCenterSection("Seating_State_Store", (raw) => { if (!destroyed) { latestLegacyRowsRaw = raw || null; applySavedPlansFromSources(); } });
+  unsubLocks = subscribeCenterSection("locks", (raw) => { if (!destroyed) { latestLocksRaw = raw || null; isLocked = extractLockFlag(latestLocksRaw, activeDate, activeShift); applyLock(); } });
 
   if (window.mduPortal?.onFrameChange) {
     unsubFrame = window.mduPortal.onFrameChange((next) => {
@@ -940,11 +740,6 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
 
   return () => {
     destroyed = true;
-    unsubRooms?.();
-    unsubOverrides?.();
-    unsubPlans?.();
-    unsubLegacyPlans?.();
-    unsubLocks?.();
-    unsubFrame?.();
+    [unsubRooms, unsubOverrides, unsubPlans, unsubLegacy, unsubLocks, unsubFrame].forEach((fn) => fn?.());
   };
 }
