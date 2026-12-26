@@ -203,10 +203,17 @@
       getProfile: () => activeProfile,
       onFrameChange: (fn) => { frameListeners.add(fn); return () => frameListeners.delete(fn); },
       setCounts: (counts = {}) => {
-        if (counts.staff !== undefined) document.getElementById("staffCount").textContent = counts.staff;
-        if (counts.rooms !== undefined) document.getElementById("roomsCount").textContent = counts.rooms;
-        if (counts.schedule !== undefined) document.getElementById("scheduleCount").textContent = counts.schedule;
-        if (counts.students !== undefined) document.getElementById("studentsCount").textContent = counts.students;
+        const updateNum = (id, nextVal) => {
+          if (nextVal === undefined || nextVal === null) return;
+          const el = document.getElementById(id);
+          const cur = parseInt(el.textContent || "0", 10) || 0;
+          const nxt = parseInt(nextVal, 10) || 0;
+          if (nxt > 0 || cur === 0) el.textContent = String(nxt);
+        };
+        updateNum("staffCount", counts.staff);
+        updateNum("roomsCount", counts.rooms);
+        updateNum("scheduleCount", counts.schedule);
+        updateNum("studentsCount", counts.students);
       }
     };
 
