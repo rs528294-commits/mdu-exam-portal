@@ -33,6 +33,67 @@ function fmtDate(iso) {
   return p.length === 3 && p[0].length === 4 ? `${p[2]}-${p[1]}-${p[0]}` : iso || "";
 }
 
+function candidateFrameKeys(dateISO, shift) {
+  const iso = normalizeDateISO(dateISO);
+  const sh = normShift(shift || "Morning");
+  const dmy = fmtDate(iso);
+  return [
+    frameKey(iso, sh),
+    `${iso}_${sh}`,
+    `${iso}_${sh.toLowerCase()}`,
+    `${iso}|${sh}`,
+    `${dmy}_${sh}`,
+    `${dmy} (${sh})`
+  ].filter(Boolean);
+}
+
+function extractSavedPlanEntry(raw, dateISO, shift) {
+  if (!raw || typeof raw !== "object") return null;
+  const keys = candidateFrameKeys(dateISO, shift).map((k) => k.toLowerCase());
+
+  for (const [k, v] of Object.entries(raw)) {
+    if (!v || typeof v !== "object") continue;
+    const kl = String(k).trim().toLowerCase();
+    const vDate = normalizeDateISO(v.date || v.Date || "");
+    const vShift = v.shift || v.Shift ? normShift(v.shift || v.Shift) : "";
+    if (keys.includes(kl) || (vDate && vDate === normalizeDateISO(dateISO) && (!vShift || vShift === normShift(shift)))) {
+      if (Array.isArray(v.records)) return v;
+      if (v.records && typeof v.records === "object") {
+        return { ...v, records: Object.values(v.records) };
+      }
+      return v;
+    }
+  }
+  return null;
+}
+
+function extractLegacySeatingRows(raw, dateISO, shift) {
+  if (!raw || typeof raw !== "object") return [];
+  const iso = normalizeDateISO(dateISO);
+  const sh = normShift(shift);
+  const out = [];
+  Object.values(raw).forEach((row) => {
+    if (!row || typeof row !== "object") return;
+    const rDate = normalizeDateISO(row.Date || row.date || "");
+    const rShift = normShift(row.Shift || row.shift || "Morning");
+    if (rDate !== iso || rShift !== sh) return;
+    const roll = String(row.RollNumber ?? row.roll ?? "").trim();
+    const room = String(row.RoomNo ?? row.room ?? "").trim();
+    if (!roll || !room) return;
+    out.push({
+      roll,
+      code: String(row.PaperCode ?? row.code ?? "").trim(),
+      course: String(row.course ?? "").trim(),
+      sem: String(row.sem ?? "").trim(),
+      subject: String(row.subject ?? "").trim(),
+      room,
+      row: Number(row.RowNo ?? row.row) || 1,
+      bench: Number(row.BenchNo ?? row.bench) || 1
+    });
+  });
+  return out;
+}
+
 export function mountSeatingStudio(container, { username, frame, onCounts }) {
   let activeDate = normalizeDateISO(frame?.date) || new Date().toISOString().slice(0, 10);
   let activeShift = normShift(frame?.shift || "Morning");
@@ -44,6 +105,8 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
   let dayStudents = [];
   let pendingStudents = [];
   let seatingRecords = [];
+  let latestPlansRaw = null;
+  let latestLegacyRowsRaw = null;
   let roomCopiesMap = {};
   let roomSingleHtmlMap = {};
   let builtHtml = "";
@@ -51,6 +114,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
   let unsubRooms = null;
   let unsubOverrides = null;
   let unsubPlans = null;
+  let unsubLegacyPlans = null;
   let unsubLocks = null;
   let unsubFrame = null;
   let destroyed = false;
@@ -72,6 +136,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
         <h3 style="margin:0;">2. Seating Plan Studio (Room Setup + Allocation)</h3>
         <span id="seatFrameBadge" class="badge badge-base">${esc(fmtDate(activeDate))} (${esc(activeShift)})</span>
         <span id="seatLockBadge" class="badge badge-base">Unlocked</span>
+        <span id="seatSavedBadge" class="badge badge-base">No Saved Plan</span>
       </div>
       <div class="row">
         <button type="button" id="seatSaveBtn">Save Seating Plan</button>
@@ -83,7 +148,6 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     <div id="seatOk" class="ok"></div>
 
     <div class="seat-stack">
-      <!-- 1. FULL WIDTH: ROOM MASTER & SHIFT LAYOUT -->
       <div class="seat-panel">
         <h4 style="margin:0 0 8px 0;">Rooms &amp; Shift Layout</h4>
         <div class="subbox">
@@ -109,7 +173,6 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
         <div id="stRoomsList" class="seat-room-list"></div>
       </div>
 
-      <!-- 2. FULL WIDTH: SEATING PLAN GENERATION -->
       <div class="seat-panel">
         <h4 style="margin:0 0 8px 0;">Seating Plan Generation</h4>
         <div class="row">
@@ -144,7 +207,6 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       </div>
     </div>
 
-    <!-- 3. FULL WIDTH: OFFICIAL PRINT PREVIEW -->
     <div class="seat-preview">
       <div class="row" style="justify-content:space-between;margin-bottom:8px;">
         <strong>Seating Plan Print Preview</strong>
@@ -347,6 +409,15 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     container.querySelector("#spPreviewArea").innerHTML = builtHtml || `<p style="color:#64748b;">Koi room seating plan mein add nahi hai.</p>`;
     container.querySelector("#spSummaryText").textContent = `${Object.keys(roomSingleHtmlMap).length} rooms allocated (${seatingRecords.length} seats)`;
 
+    const savedBadge = container.querySelector("#seatSavedBadge");
+    if (seatingRecords.length > 0) {
+      savedBadge.className = "badge badge-base";
+      savedBadge.textContent = isLocked ? `Saved & Locked (${seatingRecords.length})` : `Saved (${seatingRecords.length})`;
+    } else {
+      savedBadge.className = "badge badge-ov";
+      savedBadge.textContent = "No Saved Plan";
+    }
+
     container.querySelector("#spCopiesList").innerHTML = Object.keys(roomSingleHtmlMap).map((rName) => `
       <span class="badge badge-base">
         Room ${esc(rName)} (${byRoom[rName].length})
@@ -361,6 +432,20 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     );
   }
 
+  function applySavedPlansFromSources() {
+    const entry = extractSavedPlanEntry(latestPlansRaw, activeDate, activeShift);
+    if (entry && Array.isArray(entry.records) && entry.records.length > 0) {
+      seatingRecords = entry.records;
+      roomCopiesMap = entry.roomCopiesMap && typeof entry.roomCopiesMap === "object" ? { ...entry.roomCopiesMap } : {};
+    } else {
+      const legacy = extractLegacySeatingRows(latestLegacyRowsRaw, activeDate, activeShift);
+      seatingRecords = legacy;
+      roomCopiesMap = entry?.roomCopiesMap && typeof entry.roomCopiesMap === "object" ? { ...entry.roomCopiesMap } : {};
+    }
+    rebuildPending();
+    renderPlanPreview();
+  }
+
   function applyLock() {
     const badge = container.querySelector("#seatLockBadge");
     badge.className = isLocked ? "badge badge-ov" : "badge badge-base";
@@ -372,6 +457,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     container.querySelector("#stSaveMasterRoomBtn").disabled = isLocked;
     container.querySelector("#stSaveShiftRoomBtn").disabled = isLocked;
     container.querySelector("#stResetOvBtn").disabled = isLocked;
+    renderPlanPreview();
   }
 
   rowsCountEl.addEventListener("change", () => renderRowInputs(readRowInputs()));
@@ -515,7 +601,6 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     onCounts?.({ students: dayStudents.length });
 
     unsubOverrides?.();
-    unsubPlans?.();
     unsubLocks?.();
 
     unsubOverrides = subscribeShiftRoomOverrides(activeDate, activeShift, (d) => {
@@ -525,26 +610,24 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       renderPlanPreview();
     });
 
-    unsubPlans = subscribeCenterSection("seatingPlans", (raw) => {
-      if (destroyed) return;
-      const fk = frameKey(activeDate, activeShift);
-      const entry = raw?.[fk] || Object.entries(raw || {}).find(([k]) => k.toLowerCase() === fk.toLowerCase())?.[1] || null;
-      seatingRecords = Array.isArray(entry?.records) ? entry.records : [];
-      roomCopiesMap = entry?.roomCopiesMap && typeof entry.roomCopiesMap === "object" ? { ...entry.roomCopiesMap } : {};
-      rebuildPending();
-      renderPlanPreview();
-    });
-
     unsubLocks = subscribeCenterSection("locks", (raw) => {
       if (destroyed) return;
-      const fk = frameKey(activeDate, activeShift);
-      const flag = raw?.[fk]?.seating ?? raw?.[fk]?.locked;
-      isLocked = flag === true || String(flag).toLowerCase() === "true";
+      const keys = candidateFrameKeys(activeDate, activeShift);
+      let foundFlag = false;
+      if (raw && typeof raw === "object") {
+        for (const [k, node] of Object.entries(raw)) {
+          if (keys.some((ck) => ck.toLowerCase() === String(k).toLowerCase())) {
+            const flag = node?.seating ?? node?.locked;
+            foundFlag = flag === true || String(flag).toLowerCase() === "true";
+            break;
+          }
+        }
+      }
+      isLocked = foundFlag;
       applyLock();
     });
 
-    rebuildPending();
-    renderPlanPreview();
+    applySavedPlansFromSources();
   }
 
   renderRowInputs([7, 7, 7, 7]);
@@ -553,6 +636,20 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     masterRooms = list || [];
     renderRooms();
     renderPlanPreview();
+  });
+
+  unsubPlans = subscribeCenterSection("seatingPlans", (raw) => {
+    if (destroyed) return;
+    latestPlansRaw = raw || null;
+    applySavedPlansFromSources();
+  });
+
+  unsubLegacyPlans = subscribeCenterSection("Seating_State_Store", (raw) => {
+    if (destroyed) return;
+    latestLegacyRowsRaw = raw || null;
+    if (!extractSavedPlanEntry(latestPlansRaw, activeDate, activeShift)) {
+      applySavedPlansFromSources();
+    }
   });
 
   if (window.mduPortal?.onFrameChange) {
@@ -571,6 +668,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     unsubRooms?.();
     unsubOverrides?.();
     unsubPlans?.();
+    unsubLegacyPlans?.();
     unsubLocks?.();
     unsubFrame?.();
   };
