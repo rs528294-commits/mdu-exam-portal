@@ -30,6 +30,13 @@ function normName(n) {
   return String(n ?? "").replace(/\s+/g, " ").trim().toLowerCase();
 }
 
+function looseNameKey(n) {
+  return normName(n)
+    .replace(/\b(dr|sh|shri|smt|ms|mrs|mr|prof| Er)\.?\s+/gi, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
 function normRoomKey(r) {
   return String(r ?? "")
     .toLowerCase()
@@ -112,11 +119,7 @@ function getPrintPriority(role) {
 
 function parseStaffListFromRaw(raw, targetUser) {
   if (!raw) return [];
-  const entries = Array.isArray(raw)
-    ? raw
-    : typeof raw === "object"
-      ? Object.values(raw)
-      : [];
+  const entries = Array.isArray(raw) ? raw : typeof raw === "object" ? Object.values(raw) : [];
   const tUser = normUser(targetUser);
   const seen = new Set();
   const out = [];
@@ -132,9 +135,7 @@ function parseStaffListFromRaw(raw, targetUser) {
     if (seen.has(key)) return;
     seen.add(key);
 
-    const designation = String(
-      s.designation ?? s.Designation ?? s.role ?? s.Role ?? "Assistant"
-    ).trim();
+    const designation = String(s.designation ?? s.Designation ?? s.role ?? s.Role ?? "Assistant").trim();
     out.push({ name, designation });
   });
 
@@ -169,27 +170,41 @@ function extractDutyLock(raw, dateStr, shiftStr) {
   return Boolean(frameLocked === true || legacyLocked);
 }
 
+function parseDutyEntryValue(name, val) {
+  if (typeof val === "object" && val !== null) {
+    return {
+      displayName: String(val.name ?? val.StaffName ?? name ?? "").trim(),
+      room: String(val.room ?? val.RoomAssigned ?? val.Room ?? val.roomAssigned ?? "").trim(),
+      role: String(val.role ?? val.EffectiveRole ?? val.Role ?? val.effectiveRole ?? "").trim(),
+      baseDesig: String(val.baseDesig ?? val.BaseDesignation ?? val.designation ?? val.Designation ?? "").trim()
+    };
+  }
+  return { displayName: String(name ?? "").trim(), room: String(val || "").trim(), role: "", baseDesig: "" };
+}
+
 function parseDutyFromNode(node, targetDate, targetShift) {
   const dutyMap = {};
   let foundRecord = false;
   if (!node || typeof node !== "object") return { dutyMap, foundRecord };
 
-  if (node.assignments && typeof node.assignments === "object") {
+  const assignContainer = node.assignments || node.dutyAssignments || node.records || node.rows;
+  if (assignContainer && typeof assignContainer === "object") {
     foundRecord = true;
-    Object.entries(node.assignments).forEach(([name, val]) => {
-      const k = normName(name);
-      if (!k) return;
-      if (typeof val === "object" && val !== null) {
-        dutyMap[k] = {
-          displayName: String(name).trim(),
-          room: String(val.room ?? val.RoomAssigned ?? "").trim(),
-          role: String(val.role ?? val.EffectiveRole ?? "").trim(),
-          baseDesig: String(val.baseDesig ?? val.BaseDesignation ?? "").trim()
-        };
-      } else {
-        dutyMap[k] = { displayName: String(name).trim(), room: String(val || "").trim(), role: "", baseDesig: "" };
-      }
-    });
+    if (Array.isArray(assignContainer)) {
+      assignContainer.forEach((item) => {
+        if (!item || typeof item !== "object") return;
+        const n = item.name ?? item.StaffName ?? item.staffName ?? item["Staff Name"];
+        const k = normName(n);
+        if (!k) return;
+        dutyMap[k] = parseDutyEntryValue(n, item);
+      });
+    } else {
+      Object.entries(assignContainer).forEach(([name, val]) => {
+        const k = normName(name);
+        if (!k) return;
+        dutyMap[k] = parseDutyEntryValue(name, val);
+      });
+    }
     return { dutyMap, foundRecord };
   }
 
@@ -203,12 +218,7 @@ function parseDutyFromNode(node, targetDate, targetShift) {
       if (rDate === targetDate && rShift.toLowerCase() === targetShift.toLowerCase()) {
         foundRecord = true;
         const k = normName(name);
-        dutyMap[k] = {
-          displayName: String(name).trim(),
-          room: String(obj.RoomAssigned ?? obj.room ?? obj.Room ?? "").trim(),
-          role: String(obj.EffectiveRole ?? obj.role ?? obj.Role ?? "").trim(),
-          baseDesig: String(obj.BaseDesignation ?? obj.baseDesig ?? obj.Designation ?? "").trim()
-        };
+        dutyMap[k] = parseDutyEntryValue(name, obj);
       }
       return;
     }
@@ -229,13 +239,7 @@ function extractSeatingRecordsFromRaw(raw, targetDate, targetShift) {
     const code = String(r.code ?? r.PaperCode ?? r.paperCode ?? "").trim();
     const room = String(r.room ?? r.RoomNo ?? r.roomName ?? "").trim();
     if (!roll || !room) return;
-    list.push({
-      roll,
-      code,
-      room,
-      row: String(r.row ?? r.RowNo ?? "1"),
-      bench: String(r.bench ?? r.BenchNo ?? "1")
-    });
+    list.push({ roll, code, room, row: String(r.row ?? r.RowNo ?? "1"), bench: String(r.bench ?? r.BenchNo ?? "1") });
   };
 
   if (Array.isArray(raw)) {
@@ -389,6 +393,14 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     return seen.size;
   }
 
+  function resolveRoomOptionValue(rm) {
+    const clean = String(rm || "").trim();
+    if (!clean) return "";
+    const rk = normRoomKey(clean);
+    const match = roomsMaster.find((r) => normRoomKey(r.roomName) === rk);
+    return match ? match.roomName : clean;
+  }
+
   function applyLockBadge() {
     const b = container.querySelector("#dutyLockBadge");
     b.className = isLocked ? "badge badge-ov" : "badge badge-base";
@@ -518,9 +530,17 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       ? "Rule: ≤ 30 Students = DS works as Assistant"
       : "Rule: ≥ 31 Students = Separate DS + Assistants";
 
+    const roomNames = new Set(roomsMaster.map((r) => r.roomName));
+    Object.values(roomMap).forEach((rm) => {
+      const clean = String(rm || "").trim();
+      if (clean && !["Control Room", "Supervision", "Office / Gate"].includes(clean)) {
+        if (!roomsMaster.some((r) => normRoomKey(r.roomName) === normRoomKey(clean))) roomNames.add(clean);
+      }
+    });
+
     const roomOpts = `<option value="">Select Room / Duty Area</option>` +
       ["Control Room", "Supervision", "Office / Gate"].map((x) => `<option value="${x}">${x}</option>`).join("") +
-      roomsMaster.map((r) => `<option value="${esc(r.roomName)}">${esc(r.roomName)} (${roomSeatCount(r.roomName)} Cand.)</option>`).join("");
+      [...roomNames].map((rn) => `<option value="${esc(rn)}">${esc(rn)} (${roomSeatCount(rn)} Cand.)</option>`).join("");
 
     const wrap = container.querySelector("#dutyTableWrap");
     if (!staffMaster.length) {
@@ -534,7 +554,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
               const k = normName(s.name);
               const active = Boolean(checkedMap[k]);
               const eff = roleMap[k] || defaultRole(s.designation, shiftStrength);
-              const rm = (roomMap[k] || "").trim();
+              const rm = resolveRoomOptionValue(roomMap[k] || "");
               const cnt = active && isActualRoom(rm) ? roomSeatCount(rm) : 0;
               return `
                 <tr class="${active ? "memo-row-stray" : ""}">
@@ -586,12 +606,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
   }
 
   async function loadStaffFallback(code) {
-    const paths = [
-      `centers/${code}/staff`,
-      `centers/${code}/staffMaster`,
-      `centers/${code}/Staff_Master`,
-      `centers/${code}/masters/staff`
-    ];
+    const paths = [`centers/${code}/staff`, `centers/${code}/staffMaster`, `centers/${code}/Staff_Master`, `centers/${code}/masters/staff`];
     for (const p of paths) {
       const snap = await get(ref(rtdb, p)).catch(() => null);
       if (snap?.exists()) {
@@ -603,12 +618,15 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
   }
 
   async function loadSavedDutyForFrame(code, dateStr, shiftStr) {
-    const fk = makeFrameKey(dateStr, shiftStr);
+    const fk = makeFrameKey(dateStr, shiftStr).toLowerCase();
     const paths = [
-      `centers/${code}/dutyPlans/${fk}`,
       `centers/${code}/dutyPlans`,
       `centers/${code}/Duty_State_Store`,
-      `centers/${code}/duty_state_store`
+      `centers/${code}/duty_state_store`,
+      `centers/${code}/duty`,
+      `centers/${code}/duties`,
+      `centers/${code}/dutyRoster`,
+      `centers/${code}/duty_roster`
     ];
     const snaps = await Promise.all(paths.map((p) => get(ref(rtdb, p)).catch(() => null)));
 
@@ -620,18 +638,15 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       Object.assign(combined, res.dutyMap);
     };
 
-    if (snaps[0]?.exists()) mergeRes(parseDutyFromNode(snaps[0].val(), dateStr, shiftStr));
-    if (!Object.keys(combined).length && snaps[1]?.exists()) {
-      const rawFlat = snaps[1].val() || {};
-      const matched = Object.entries(rawFlat).find(([k]) => String(k).trim().toLowerCase() === fk.toLowerCase())?.[1];
-      if (matched) mergeRes(parseDutyFromNode(matched, dateStr, shiftStr));
-      if (!Object.keys(combined).length) mergeRes(parseDutyFromNode(rawFlat, dateStr, shiftStr));
-    }
-    for (const idx of [2, 3]) {
-      if (!Object.keys(combined).length && snaps[idx]?.exists()) {
-        mergeRes(parseDutyFromNode(snaps[idx].val(), dateStr, shiftStr));
+    snaps.forEach((snap) => {
+      if (!snap?.exists()) return;
+      const val = snap.val();
+      if (val && typeof val === "object" && !Array.isArray(val)) {
+        const matched = Object.entries(val).find(([k]) => String(k).trim().toLowerCase() === fk)?.[1];
+        if (matched) mergeRes(parseDutyFromNode(matched, dateStr, shiftStr));
       }
-    }
+      if (!Object.keys(combined).length) mergeRes(parseDutyFromNode(val, dateStr, shiftStr));
+    });
 
     return { dutyMap: combined, foundRecord: foundAny };
   }
@@ -691,9 +706,11 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       if (destroyed || seq !== loadSeq) return;
 
       const savedDuty = savedBundle.dutyMap || {};
+      const looseDuty = new Map();
+      Object.entries(savedDuty).forEach(([k, v]) => looseDuty.set(looseNameKey(k), v));
+
       hasSavedDuty = savedBundle.foundRecord || Object.keys(savedDuty).length > 0;
 
-      // Merge any saved duty staff names if missing from staffMaster
       const knownKeys = new Set(staffMaster.map((s) => normName(s.name)));
       Object.entries(savedDuty).forEach(([k, hit]) => {
         if (!knownKeys.has(k) && hit.displayName) {
@@ -706,7 +723,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       checkedMap = {}; roomMap = {}; roleMap = {};
       staffMaster.forEach((s) => {
         const k = normName(s.name);
-        const hit = savedDuty[k];
+        const hit = savedDuty[k] || looseDuty.get(looseNameKey(s.name));
         if (hit) {
           checkedMap[k] = true;
           roomMap[k] = hit.room || "";
