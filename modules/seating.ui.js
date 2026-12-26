@@ -131,13 +131,12 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       .seating-hdr-left { font-size: 15px; font-weight: 700; white-space: nowrap; }
       .seating-hdr-center { font-size: 13px; font-weight: 700; text-align: center; flex: 1; }
       .seating-hdr-right { font-size: 12.5px; font-weight: 700; white-space: nowrap; text-align: right; }
-      .seating-code-line { display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; line-height: 1.35; border-bottom: 1.5px solid #000; padding-bottom: 5px; margin-bottom: 6px; }
+      .seating-code-line { display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; line-height: 1.35; margin-bottom: 6px; }
       .seating-code-row { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .seating-row-block { margin-bottom: 6px; }
-      .seating-row-block:last-child { margin-bottom: 0; }
-      .seating-head-line { font-size: 13px; font-weight: 700; border-bottom: 1.5px solid #000; padding-bottom: 3px; margin-bottom: 4px; }
-      .seating-rolls-text { font-size: 13.5px; line-height: 1.5; word-spacing: 6px; }
-      .seating-rolls-text b { font-size: 14px; }
+      .seating-cols-grid { display: grid; gap: 12px; }
+      .seating-col-hdr { font-size: 13.5px; font-weight: 700; border-bottom: 1.5px solid #000; padding-bottom: 3px; margin-bottom: 4px; text-align: center; }
+      .seating-col-item { font-size: 13.5px; line-height: 1.45; text-align: center; }
+      .seating-col-item b { font-size: 14px; }
       .code-order-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px; margin-top: 8px; }
       .code-order-card { border: 1px solid #cbd5e1; border-radius: 7px; padding: 8px 10px; background: #fff; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
     </style>
@@ -465,14 +464,16 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       .map((p) => `<div class="seating-code-row"><b>${esc(p.course)}</b> (Sem ${esc(p.sem)}) • <b>${esc(p.code)} (${p.count})</b> - ${esc(p.subject)}</div>`)
       .join("");
 
-    const rowsHtml = Array.from({ length: maxRow }, (_, i) => {
+    const colsHtml = Array.from({ length: maxRow }, (_, i) => {
       const rNo = i + 1;
       const list = byRow.get(rNo) || [];
-      const rollsText = list.map((st) => `<b>${esc(st.roll)}</b> (${esc(st.code)})`).join(", ");
+      const itemsHtml = list
+        .map((st) => `<div class="seating-col-item"><b>${esc(st.roll)}</b> (${esc(st.code)})</div>`)
+        .join("");
       return `
-        <div class="seating-row-block">
-          <div class="seating-head-line">Row ${rNo} (Roll - Code)</div>
-          <div class="seating-rolls-text">${rollsText || "-"}</div>
+        <div class="seating-col">
+          <div class="seating-col-hdr">Row ${rNo} (Roll - Code)</div>
+          ${itemsHtml}
         </div>
       `;
     }).join("");
@@ -485,7 +486,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
           <div class="seating-hdr-right">Date: ${esc(fmtDate(activeDate))} | ${esc(activeShift)}</div>
         </div>
         <div class="seating-code-line">${summaryHtml}</div>
-        ${rowsHtml}
+        <div class="seating-cols-grid" style="grid-template-columns:repeat(${maxRow},minmax(0,1fr));">${colsHtml}</div>
       </div>
     `;
   }
@@ -733,13 +734,12 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       .seating-hdr-left{font-size:15px;font-weight:700;white-space:nowrap;}
       .seating-hdr-center{font-size:13px;font-weight:700;text-align:center;flex:1;}
       .seating-hdr-right{font-size:12.5px;font-weight:700;white-space:nowrap;text-align:right;}
-      .seating-code-line{display:flex;flex-direction:column;gap:2px;font-size:12.5px;line-height:1.35;border-bottom:1.5px solid #000;padding-bottom:5px;margin-bottom:6px;}
+      .seating-code-line{display:flex;flex-direction:column;gap:2px;font-size:12.5px;line-height:1.35;margin-bottom:6px;}
       .seating-code-row{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-      .seating-row-block{margin-bottom:6px;}
-      .seating-row-block:last-child{margin-bottom:0;}
-      .seating-head-line{font-size:13px;font-weight:700;border-bottom:1.5px solid #000;padding-bottom:3px;margin-bottom:4px;}
-      .seating-rolls-text{font-size:13.5px;line-height:1.5;word-spacing:6px;}
-      .seating-rolls-text b{font-size:14px;}
+      .seating-cols-grid{display:grid;gap:12px;}
+      .seating-col-hdr{font-size:13.5px;font-weight:700;border-bottom:1.5px solid #000;padding-bottom:3px;margin-bottom:4px;text-align:center;}
+      .seating-col-item{font-size:13.5px;line-height:1.45;text-align:center;}
+      .seating-col-item b{font-size:14px;}
     </style></head><body>${pagesHtml.join("") || builtHtml}<script>setTimeout(()=>window.print(),300)<\/script></body></html>`);
     w.document.close();
   });
