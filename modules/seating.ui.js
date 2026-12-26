@@ -1,3 +1,5 @@
+import { ref, get } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { rtdb } from "../config/firebase-config.js";
 import {
   subscribeRoomsMaster,
   subscribeShiftRoomOverrides,
@@ -11,6 +13,7 @@ import {
 } from "../services/rooms.service.js";
 import {
   subscribeCenterSection,
+  getMyCentreCode,
   normDateISO,
   normShift,
   cleanCode,
@@ -53,28 +56,32 @@ function seatPairKey(roll, code) {
 
 function extractSeatingLock(raw, dateStr, shiftStr) {
   if (!raw || typeof raw !== "object") return false;
-  const fk = makeFrameKey(dateStr, shiftStr).toLowerCase();
   const targetDate = normDateISO(dateStr);
   const targetShift = normShift(shiftStr).toLowerCase();
+  const fk = `${targetDate}_${targetShift}`;
 
-  const entry = Object.entries(raw).find(([k]) => String(k).toLowerCase() === fk)?.[1];
+  const entry = Object.entries(raw).find(
+    ([k]) => String(k).trim().toLowerCase() === fk
+  )?.[1];
+
   let frameLocked = null;
   if (entry && typeof entry === "object") {
     if (entry.seating && typeof entry.seating === "object") {
-      frameLocked = isTruthy(entry.seating.locked);
+      frameLocked = entry.seating.locked === true || isTruthy(entry.seating.locked);
     } else if (entry.seating !== undefined) {
-      frameLocked = isTruthy(entry.seating);
+      frameLocked = entry.seating === true || isTruthy(entry.seating);
     } else if (entry.locked !== undefined) {
-      frameLocked = isTruthy(entry.locked);
+      frameLocked = entry.locked === true || isTruthy(entry.locked);
     }
   }
 
   const legacyLocked = Object.values(raw).some((item) => {
     if (!item || typeof item !== "object") return false;
-    const mod = String(item.ModuleKey ?? item.moduleKey ?? "").toLowerCase();
+    const mod = String(item.ModuleKey ?? item.moduleKey ?? "").trim().toLowerCase();
     const dt = normDateISO(item.Date ?? item.date ?? "");
-    const sh = String(item.Shift ?? item.shift ?? "").toLowerCase();
-    return mod === "seating" && dt === targetDate && sh === targetShift && isTruthy(item.IsLocked ?? item.locked);
+    const sh = String(item.Shift ?? item.shift ?? "").trim().toLowerCase();
+    const flag = item.IsLocked ?? item.isLocked ?? item.locked;
+    return mod === "seating" && dt === targetDate && sh === targetShift && (flag === true || isTruthy(flag));
   });
 
   if (frameLocked === true || legacyLocked) return true;
@@ -86,6 +93,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
   let activeDate = normDateISO(frame?.date) || new Date().toISOString().slice(0, 10);
   let activeShift = normShift(frame?.shift || "Morning");
   let isLocked = false;
+  let lastLocksRaw = null;
   let loadSeq = 0;
 
   let masterRooms = [];
@@ -540,6 +548,22 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     renderPreview();
   }
 
+  async function syncLocksForActiveFrame(seq) {
+    if (lastLocksRaw) {
+      isLocked = extractSeatingLock(lastLocksRaw, activeDate, activeShift);
+      applyLock();
+    }
+    try {
+      const code = await getMyCentreCode();
+      const snap = await get(ref(rtdb, `centers/${code}/locks`));
+      if (destroyed || (seq !== undefined && seq !== loadSeq)) return;
+      const raw = snap.exists() ? snap.val() : null;
+      lastLocksRaw = raw;
+      isLocked = extractSeatingLock(raw, activeDate, activeShift);
+      applyLock();
+    } catch (_) {}
+  }
+
   async function bindFrame() {
     const seq = ++loadSeq;
     dateEl.value = activeDate;
@@ -561,6 +585,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       roomCopiesMap = saved.roomCopiesMap || {};
       planSource = saved.source || "None";
 
+      await syncLocksForActiveFrame(seq);
       rebuildPending(false);
       renderPreview();
     } catch (e) {
@@ -670,6 +695,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
 
   container.querySelector("#seatLockBtn").addEventListener("click", async () => {
     await saveFrameModuleLock(activeDate, activeShift, "seating", !isLocked, username);
+    await syncLocksForActiveFrame();
   });
 
   container.querySelector("#spPrintBtn").addEventListener("click", () => {
@@ -697,6 +723,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
   unsubRooms = subscribeRoomsMaster((list) => { if (!destroyed) { masterRooms = list || []; renderRooms(); renderPreview(); } }, username);
   unsubLocks = subscribeCenterSection("locks", (raw) => {
     if (destroyed) return;
+    lastLocksRaw = raw;
     isLocked = extractSeatingLock(raw, activeDate, activeShift);
     applyLock();
   });
