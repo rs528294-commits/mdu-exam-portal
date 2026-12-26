@@ -15,17 +15,19 @@ function toEntries(val) {
 }
 
 function normalizeDate(raw) {
-  if (!raw) return "";
+  if (raw === null || raw === undefined || raw === "") return "";
   const s = String(raw).trim();
   const match = s.match(/^(\d{4}-\d{2}-\d{2})/);
-  return match ? match[1] : s;
+  if (match) return match[1];
+  const dmy = s.match(/^(\d{2})[-\/](\d{2})[-\/](\d{4})$/);
+  return dmy ? `${dmy[3]}-${dmy[2]}-${dmy[1]}` : s;
 }
 
 function normalizeShift(raw) {
   const s = String(raw || "").trim().toLowerCase();
-  if (s === "morning") return "Morning";
-  if (s === "evening") return "Evening";
-  return String(raw || "").trim();
+  if (s === "morning" || s === "m") return "Morning";
+  if (s === "evening" || s === "e") return "Evening";
+  return String(raw || "").trim() || "Morning";
 }
 
 function normalizePaperCode(raw) {
@@ -60,10 +62,10 @@ export async function loadExamSchedule(usernameFallback = "") {
     ...toEntries(schedSnap?.exists() ? schedSnap.val() : null)
   ];
 
-  const byCode = new Map();
+  const byKey = new Map();
   for (const row of merged) {
-    const paperCode = normalizePaperCode(row["Paper Code"] ?? row.paperCode);
-    const examDate = normalizeDate(row["Exam Date"] ?? row.Date ?? row.date);
+    const paperCode = normalizePaperCode(row["Paper Code"] ?? row.paperCode ?? row.code);
+    const examDate = normalizeDate(row["Exam Date"] ?? row.Date ?? row.date ?? row.examDate);
     const shift = normalizeShift(row.Shift ?? row.shift);
     const username = normUser(row.Username ?? row.username ?? usernameFallback);
 
@@ -78,11 +80,13 @@ export async function loadExamSchedule(usernameFallback = "") {
       Username: username || "pawan"
     };
 
-    const dedupKey = `${paperCode || row._key}__${examDate}__${shift.toLowerCase()}`;
-    byCode.set(dedupKey, normalized);
+    const dedupKey = paperCode
+      ? `${paperCode}__${examDate}__${shift.toLowerCase()}`
+      : `${row._key}__${examDate}__${shift.toLowerCase()}`;
+    byKey.set(dedupKey, normalized);
   }
 
-  return Array.from(byCode.values()).sort((a, b) => {
+  return Array.from(byKey.values()).sort((a, b) => {
     const d = String(a["Exam Date"]).localeCompare(String(b["Exam Date"]));
     if (d !== 0) return d;
     return String(a["Paper Code"]).localeCompare(String(b["Paper Code"]));
