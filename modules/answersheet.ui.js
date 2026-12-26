@@ -27,7 +27,7 @@ function normCode(val) {
 }
 
 function normUser(u) {
-  return String(u || "pawan").trim().toLowerCase();
+  return String(u || "").trim().toLowerCase();
 }
 
 function isTruthy(v) {
@@ -48,7 +48,7 @@ function parseFrameKey(key) {
   return { date: normDateISO(m[1]), shift: normShift(m[2]) };
 }
 
-function buildScheduleMetaMap(rawSched, targetUser) {
+function buildScheduleMetaMap(rawSched, targetUser, ignoreUser) {
   const map = {};
   if (!rawSched || typeof rawSched !== "object") return map;
   const tUser = normUser(targetUser);
@@ -56,7 +56,7 @@ function buildScheduleMetaMap(rawSched, targetUser) {
   Object.values(rawSched).forEach((item) => {
     if (!item || typeof item !== "object") return;
     const u = normUser(item.Username ?? item.username ?? "");
-    if (u && tUser && u !== "undefined" && u !== tUser) return;
+    if (!ignoreUser && u && tUser && u !== "undefined" && u !== tUser) return;
     const code = normCode(item["Paper Code"] ?? item.paperCode ?? item.code ?? "");
     const dt = normDateISO(item["Exam Date"] ?? item.examDate ?? item.Date ?? item.date ?? "");
     const sh = normShift(item.Shift ?? item.shift ?? "Morning");
@@ -71,17 +71,16 @@ function buildScheduleMetaMap(rawSched, targetUser) {
   return map;
 }
 
-function buildFromMemoStates(rawMemo, fDate, tDate, sFilter, targetUser, schedMeta) {
+function buildFromMemoStates(rawMemo, fDate, tDate, sFilter, targetUser, schedMeta, ignoreUser) {
   const shiftMap = {};
   const seenStudentRows = {};
   if (!rawMemo || typeof rawMemo !== "object") return [];
-
   const tUser = normUser(targetUser);
 
   const ingestCodeObj = (dt, sh, codeKey, info) => {
     if (!info || typeof info !== "object") return;
     const u = normUser(info.username ?? info.Username ?? "");
-    if (u && tUser && u !== "undefined" && u !== tUser) return;
+    if (!ignoreUser && u && tUser && u !== "undefined" && u !== tUser) return;
 
     const cleanDate = normDateISO(info.date ?? info.Date ?? dt);
     const cleanShift = normShift(info.shift ?? info.Shift ?? sh);
@@ -200,7 +199,7 @@ function buildFromMemoStates(rawMemo, fDate, tDate, sFilter, targetUser, schedMe
     });
 }
 
-function buildFromAnswerBooksFallback(rawBooks, fDate, tDate, sFilter, targetUser) {
+function buildFromAnswerBooks(rawBooks, fDate, tDate, sFilter, targetUser, ignoreUser) {
   if (!rawBooks || typeof rawBooks !== "object") return [];
   const tUser = normUser(targetUser);
   const shiftMap = {};
@@ -208,7 +207,7 @@ function buildFromAnswerBooksFallback(rawBooks, fDate, tDate, sFilter, targetUse
   Object.values(rawBooks).forEach((row) => {
     if (!row || typeof row !== "object") return;
     const u = normUser(row.Username ?? row.username ?? "");
-    if (u && tUser && u !== "undefined" && u !== tUser) return;
+    if (!ignoreUser && u && tUser && u !== "undefined" && u !== tUser) return;
 
     const dt = normDateISO(row["Exam Date"] ?? row.date ?? "");
     const sh = normShift(row.Shift ?? row.shift ?? "Morning");
@@ -231,9 +230,9 @@ function buildFromAnswerBooksFallback(rawBooks, fDate, tDate, sFilter, targetUse
         date: dt,
         shift: sh,
         codes: [{
-          code: "SUMMARY",
-          course: "From Answer_Sheet_Log",
-          subject: "Shift Total",
+          code: "LOG",
+          course: "Answer_Sheet_Log",
+          subject: "Shift Consumption",
           total: present,
           present,
           absent: 0,
@@ -261,6 +260,20 @@ function buildFromAnswerBooksFallback(rawBooks, fDate, tDate, sFilter, targetUse
       return (sa === "Morning" ? 0 : 1) - (sb === "Morning" ? 0 : 1);
     })
     .map((k) => shiftMap[k]);
+}
+
+function mergeShiftsPreferMemo(memoShifts, bookShifts) {
+  const byKey = {};
+  (bookShifts || []).forEach((s) => { byKey[`${s.date}||${s.shift}`] = s; });
+  (memoShifts || []).forEach((s) => { byKey[`${s.date}||${s.shift}`] = s; });
+  return Object.keys(byKey)
+    .sort((a, b) => {
+      const [da, sa] = a.split("||");
+      const [db, sb] = b.split("||");
+      if (da !== db) return da.localeCompare(db);
+      return (sa === "Morning" ? 0 : 1) - (sb === "Morning" ? 0 : 1);
+    })
+    .map((k) => byKey[k]);
 }
 
 export function mountAnswerSheetModule(container, ctx = {}) {
@@ -315,9 +328,7 @@ export function mountAnswerSheetModule(container, ctx = {}) {
     </div>
 
     <div id="ansArea" style="margin-top:12px;">
-      <div class="small" style="text-align:center;color:#64748b;padding:16px;">
-        From Date aur To Date select karke <b>Generate Record</b> par click karein.
-      </div>
+      <div class="small" style="text-align:center;color:#64748b;padding:16px;">Loading Answer Sheet record...</div>
     </div>
   `;
 
@@ -356,7 +367,7 @@ export function mountAnswerSheetModule(container, ctx = {}) {
       }
     } catch (_) {}
     if (!fromEl.value) fromEl.value = "2026-12-11";
-    if (!toEl.value) toEl.value = "2026-12-26";
+    if (!toEl.value) toEl.value = "2026-12-29";
   }
 
   function updateKpis(shifts) {
@@ -391,20 +402,30 @@ export function mountAnswerSheetModule(container, ctx = {}) {
       get(ref(rtdb, `centers/${centreCode}/examSchedule`)).catch(() => null)
     ]);
 
-    const schedMeta = schedSnap?.exists() ? buildScheduleMetaMap(schedSnap.val(), userKey) : {};
-    let shifts = memoSnap?.exists()
-      ? buildFromMemoStates(memoSnap.val(), fDate, tDate, sFilter, userKey, schedMeta)
-      : [];
+    const schedMeta = schedSnap?.exists() ? buildScheduleMetaMap(schedSnap.val(), userKey, true) : {};
+    const memoRaw = memoSnap?.exists() ? memoSnap.val() : null;
+    const booksRaw = booksSnap?.exists() ? booksSnap.val() : null;
 
-    if (!shifts.length && memoSnap?.exists()) {
-      shifts = buildFromMemoStates(memoSnap.val(), fDate, tDate, sFilter, "", schedMeta);
-    }
+    let memoShifts = memoRaw ? buildFromMemoStates(memoRaw, fDate, tDate, sFilter, userKey, schedMeta, false) : [];
+    if (!memoShifts.length && memoRaw) memoShifts = buildFromMemoStates(memoRaw, fDate, tDate, sFilter, userKey, schedMeta, true);
 
-    let sourceTag = "Memo_State_Store";
-    if (!shifts.length && booksSnap?.exists()) {
-      shifts = buildFromAnswerBooksFallback(booksSnap.val(), fDate, tDate, sFilter, userKey);
-      if (!shifts.length) shifts = buildFromAnswerBooksFallback(booksSnap.val(), fDate, tDate, sFilter, "");
-      if (shifts.length) sourceTag = "Answer_Sheet_Log";
+    let bookShifts = booksRaw ? buildFromAnswerBooks(booksRaw, fDate, tDate, sFilter, userKey, false) : [];
+    if (!bookShifts.length && booksRaw) bookShifts = buildFromAnswerBooks(booksRaw, fDate, tDate, sFilter, userKey, true);
+
+    let shifts = mergeShiftsPreferMemo(memoShifts, bookShifts);
+
+    // Agar selected range mein 0 mila to center ke available dates ka hint dikhayein
+    if (!shifts.length && (memoRaw || booksRaw)) {
+      const allMemo = buildFromMemoStates(memoRaw, "", "", "ALL", userKey, schedMeta, true);
+      const allBooks = buildFromAnswerBooks(booksRaw, "", "", "ALL", userKey, true);
+      const allMerged = mergeShiftsPreferMemo(allMemo, allBooks);
+      lastShifts = [];
+      updateKpis([]);
+      const hint = allMerged.length
+        ? `Available dates in RTDB: ${fmtDate(allMerged[0].date)} to ${fmtDate(allMerged[allMerged.length - 1].date)}.`
+        : "";
+      areaEl.innerHTML = `<div class="err">Is Date Range aur Shift mein koi saved Memo / Answer Sheet record nahi mila. ${esc(hint)}</div>`;
+      return setErr(`Is Date Range aur Shift mein koi saved Memo / Answer Sheet record nahi mila. ${hint}`);
     }
 
     lastShifts = shifts;
@@ -506,7 +527,7 @@ export function mountAnswerSheetModule(container, ctx = {}) {
         <span>Present: ${gP} | Absent: ${gA} | UMC: ${gU} | Extra: ${gE} | Consumed: ${gC}</span>
       </div>
     `;
-    setOk(`Loaded ${shifts.length} shifts from ${sourceTag}.`);
+    setOk(`Loaded ${shifts.length} shifts (memoStates + answerBooks).`);
   }
 
   function exportExcel() {
