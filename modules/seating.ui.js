@@ -51,6 +51,28 @@ function seatPairKey(roll, code) {
   return `${String(roll ?? "").trim()}_${cleanCode(code)}`;
 }
 
+function extractSeatingLock(raw, dateStr, shiftStr) {
+  if (!raw || typeof raw !== "object") return false;
+  const fk = makeFrameKey(dateStr, shiftStr).toLowerCase();
+  const entry = Object.entries(raw).find(([k]) => String(k).toLowerCase() === fk)?.[1];
+  if (entry && typeof entry === "object") {
+    if (entry.seating && typeof entry.seating === "object") {
+      return isTruthy(entry.seating.locked);
+    }
+    if (entry.seating !== undefined) return isTruthy(entry.seating);
+    if (entry.locked !== undefined) return isTruthy(entry.locked);
+  }
+  const targetDate = normDateISO(dateStr);
+  const targetShift = normShift(shiftStr).toLowerCase();
+  return Object.values(raw).some((item) => {
+    if (!item || typeof item !== "object") return false;
+    const mod = String(item.ModuleKey ?? item.moduleKey ?? "").toLowerCase();
+    const dt = normDateISO(item.Date ?? item.date ?? "");
+    const sh = String(item.Shift ?? item.shift ?? "").toLowerCase();
+    return mod === "seating" && dt === targetDate && sh === targetShift && isTruthy(item.IsLocked ?? item.locked);
+  });
+}
+
 export function mountSeatingStudio(container, { username, frame, onCounts }) {
   let activeDate = normDateISO(frame?.date) || new Date().toISOString().slice(0, 10);
   let activeShift = normShift(frame?.shift || "Morning");
@@ -118,7 +140,6 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     <div id="seatOk" class="ok"></div>
 
     <div class="seat-stack">
-      <!-- 1. ROOMS & SHIFT LAYOUT -->
       <div class="seat-panel">
         <h4 style="margin:0 0 8px 0;">Rooms &amp; Shift Layout</h4>
         <div class="subbox row">
@@ -142,7 +163,6 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
         <div id="stRoomsList" class="seat-room-list"></div>
       </div>
 
-      <!-- 2. SEATING PLAN GENERATION -->
       <div class="seat-panel">
         <h4 style="margin:0 0 8px 0;">Seating Plan Generation</h4>
         <div class="row">
@@ -176,7 +196,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
 
         <div id="spCodeOrderBox" class="subbox hidden" style="margin-top:10px;">
           <div class="row" style="justify-content:space-between;">
-            <strong class="small">Paper Code Seating Order</strong>
+            <strong class="small">Paper Code Seating Order (Series Safe)</strong>
             <button type="button" id="spResetOrderBtn" class="ghost">Reset Default Order</button>
           </div>
           <div id="spCodeOrderList" class="code-order-grid"></div>
@@ -187,7 +207,6 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       </div>
     </div>
 
-    <!-- 3. PRINT PREVIEW -->
     <div class="seat-preview">
       <div class="row" style="justify-content:space-between;margin-bottom:8px;">
         <strong>Seating Plan Print Preview</strong>
@@ -304,16 +323,36 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       ? `Selected: ${formatRoomTitle(rm.roomName)} | Capacity: ${rm.capacity} | Rows: [${(rm.rows || []).join(", ")}]` : "";
   }
 
-  function rebuildPending(keepCustom = false) {
+  function rebuildPending(keepCustom = true) {
     const seated = new Set(seatingRecords.map((r) => seatPairKey(r.roll, r.code)));
     const indexed = [];
     dayStudents.forEach((st, idx) => {
       if (!seated.has(seatPairKey(st.roll, st.code))) indexed.push({ st, idx });
     });
+
+    const curFrame = makeFrameKey(activeDate, activeShift);
+    if (customOrderFrameKey !== curFrame) {
+      customOrderFrameKey = curFrame;
+      customOrderActive = false;
+      customCodeOrder = [];
+    }
+
     if (keepCustom && customOrderActive && customCodeOrder.length) {
       const rank = new Map(customCodeOrder.map((c, i) => [cleanCode(c), i]));
-      indexed.sort((a, b) => (rank.get(a.st.code) ?? 999999) - (rank.get(b.st.code) ?? 999999) || a.idx - b.idx);
+      indexed.sort(
+        (a, b) =>
+          (rank.get(a.st.code) ?? 999999) - (rank.get(b.st.code) ?? 999999) ||
+          String(a.st.roll).localeCompare(String(b.st.roll), undefined, { numeric: true }) ||
+          a.idx - b.idx
+      );
+    } else {
+      indexed.sort(
+        (a, b) =>
+          String(a.st.roll).localeCompare(String(b.st.roll), undefined, { numeric: true }) ||
+          a.st.code.localeCompare(b.st.code)
+      );
     }
+
     pendingStudents = indexed.map((x) => x.st);
     container.querySelector("#spTotalBadge").textContent = `Loaded: ${dayStudents.length}`;
     container.querySelector("#spRemBadge").textContent = `Remaining: ${pendingStudents.length}`;
@@ -334,16 +373,9 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     if (!codes.length) { box.classList.add("hidden"); return; }
     box.classList.remove("hidden");
 
-    const curFrame = makeFrameKey(activeDate, activeShift);
-    if (customOrderFrameKey !== curFrame) {
-      customOrderFrameKey = curFrame;
-      customOrderActive = false;
-      customCodeOrder = codes;
-    } else {
-      const ordered = customCodeOrder.filter((c) => meta.has(c));
-      codes.forEach((c) => { if (!ordered.includes(c)) ordered.push(c); });
-      customCodeOrder = ordered;
-    }
+    const ordered = customCodeOrder.filter((c) => meta.has(c));
+    codes.forEach((c) => { if (!ordered.includes(c)) ordered.push(c); });
+    customCodeOrder = ordered;
 
     listEl.innerHTML = customCodeOrder.map((code, i) => {
       const info = meta.get(code);
@@ -362,11 +394,13 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     }).join("");
 
     listEl.querySelectorAll(".co-mv").forEach((b) => b.addEventListener("click", () => {
+      if (isLocked) return setErr("Module locked hai.");
       const i = Number(b.dataset.i), t = i + Number(b.dataset.d);
       if (t < 0 || t >= customCodeOrder.length) return;
       [customCodeOrder[i], customCodeOrder[t]] = [customCodeOrder[t], customCodeOrder[i]];
       customOrderActive = true;
       rebuildPending(true);
+      setOk("Paper code seating order updated.");
     }));
 
     prevEl.textContent = "Next Queue: " + customCodeOrder.map((c) => `${c} (${meta.get(c).count})`).join(" → ");
@@ -378,12 +412,16 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     const centre = prof.centreCode || "819";
     const roomObj = findRoomConfig(rName);
 
+    const orderedRecs = [...recs].sort(
+      (a, b) => (Number(a.row) || 1) - (Number(b.row) || 1) || (Number(a.bench) || 1) - (Number(b.bench) || 1)
+    );
+
     const paperSummary = new Map();
     const matrix = {};
     let maxRow = roomObj?.rows?.length || 4;
     let maxBench = Math.max(...(roomObj?.rows || [7]), 1);
 
-    recs.forEach((st) => {
+    orderedRecs.forEach((st) => {
       const meta = studentLookup.byRollCode.get(seatPairKey(st.roll, st.code)) || studentLookup.byCode.get(st.code) || {};
       const course = st.course || meta.course || "-";
       const sem = st.sem || meta.sem || "-";
@@ -416,7 +454,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     return `
       <div class="seating-page-sheet">
         <div class="row" style="justify-content:space-between;border-bottom:1.5px solid #000;padding-bottom:4px;margin-bottom:4px;">
-          <b>${esc(formatRoomTitle(rName))} | Total Strength: ${recs.length}</b>
+          <b>${esc(formatRoomTitle(rName))} | Total Strength: ${orderedRecs.length}</b>
           <b>${esc(college)} (${esc(centre)})</b>
           <b>Date: ${esc(fmtDate(activeDate))} | ${esc(activeShift)}</b>
         </div>
@@ -435,10 +473,16 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       if (!byRoom[r.room]) byRoom[r.room] = [];
       byRoom[r.room].push(r);
     });
+    const sortedRooms = Object.keys(byRoom).sort((a, b) => {
+      const na = parseInt(String(a).replace(/\D+/g, ""), 10) || 0;
+      const nb = parseInt(String(b).replace(/\D+/g, ""), 10) || 0;
+      return na - nb || String(a).localeCompare(String(b));
+    });
+
     const defCopies = Number(container.querySelector("#spCopies").value) || 2;
     roomSingleHtmlMap = {};
-    Object.entries(byRoom).forEach(([rName, recs]) => {
-      roomSingleHtmlMap[rName] = buildRoomSheetHtml(rName, recs);
+    sortedRooms.forEach((rName) => {
+      roomSingleHtmlMap[rName] = buildRoomSheetHtml(rName, byRoom[rName]);
       if (!roomCopiesMap[rName]) roomCopiesMap[rName] = defCopies;
     });
 
@@ -525,7 +569,6 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     });
   }
 
-  // Events
   loadBtn.addEventListener("click", () => {
     activeDate = normDateISO(dateEl.value) || activeDate;
     activeShift = normShift(shiftEl.value || activeShift);
@@ -641,14 +684,11 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     window.XLSX.writeFile(wb, `Seating_${activeDate}_${activeShift}.xlsx`);
   });
 
-  // Subscriptions
   renderRowInputs([7, 7, 7, 7]);
   unsubRooms = subscribeRoomsMaster((list) => { if (!destroyed) { masterRooms = list || []; renderRooms(); renderPreview(); } }, username);
   unsubLocks = subscribeCenterSection("locks", (raw) => {
     if (destroyed) return;
-    const fk = makeFrameKey(activeDate, activeShift).toLowerCase();
-    const entry = raw && Object.entries(raw).find(([k]) => k.toLowerCase() === fk)?.[1];
-    isLocked = isTruthy(entry?.seating ?? entry?.locked);
+    isLocked = extractSeatingLock(raw, activeDate, activeShift);
     applyLock();
   });
 
