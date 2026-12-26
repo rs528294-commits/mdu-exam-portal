@@ -75,6 +75,37 @@ function getPrintPriority(role) {
   return 8;
 }
 
+function parseStaffListFromRaw(raw, targetUser) {
+  if (!raw) return [];
+  const entries = Array.isArray(raw)
+    ? raw
+    : typeof raw === "object"
+      ? Object.values(raw)
+      : [];
+  const tUser = normUser(targetUser);
+  const seen = new Set();
+  const out = [];
+
+  entries.forEach((s) => {
+    if (!s || typeof s !== "object") return;
+    const sUser = normUser(s.username ?? s.Username ?? "");
+    if (tUser && sUser && sUser !== "undefined" && sUser !== tUser) return;
+
+    const name = String(s.name ?? s.Name ?? s.staffName ?? s["Staff Name"] ?? "").replace(/\s+/g, " ").trim();
+    if (!name) return;
+    const key = normName(name);
+    if (seen.has(key)) return;
+    seen.add(key);
+
+    const designation = String(
+      s.designation ?? s.Designation ?? s.role ?? s.Role ?? "Assistant"
+    ).trim();
+    out.push({ name, designation });
+  });
+
+  return out;
+}
+
 function extractDutyLock(raw, dateStr, shiftStr) {
   if (!raw || typeof raw !== "object") return false;
   const targetDate = normDateISO(dateStr);
@@ -132,7 +163,7 @@ function parseDutyFromNode(node, targetDate, targetShift) {
     if (Array.isArray(obj)) return obj.forEach(walk);
     const name = obj.StaffName ?? obj.staffName ?? obj["Staff Name"] ?? obj.name;
     if (name) {
-      const rDate = normDateISO(obj.Date ?? obj.date ?? targetDate);
+      const rDate = normDateISO(obj.Date ?? obj.date ?? obj.examDate ?? targetDate);
       const rShift = normShift(obj.Shift ?? obj.shift ?? targetShift);
       if (rDate === targetDate && rShift.toLowerCase() === targetShift.toLowerCase()) {
         foundRecord = true;
@@ -466,13 +497,32 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     container.querySelector("#dutyPreviewArea").innerHTML = buildEc23Html();
   }
 
+  async function loadStaffFallback(code) {
+    const paths = [
+      `centers/${code}/staff`,
+      `centers/${code}/staffMaster`,
+      `centers/${code}/Staff_Master`,
+      `centers/${code}/masters/staff`
+    ];
+    for (const p of paths) {
+      const snap = await get(ref(rtdb, p)).catch(() => null);
+      if (snap?.exists()) {
+        const list = parseStaffListFromRaw(snap.val(), username);
+        if (list.length) return list;
+      }
+    }
+    return [];
+  }
+
   async function loadSavedDutyForFrame(code, dateStr, shiftStr) {
     const fk = makeFrameKey(dateStr, shiftStr);
-    const [planSnap, flatSnap, legacySnap] = await Promise.all([
-      get(ref(rtdb, `centers/${code}/dutyPlans/${fk}`)).catch(() => null),
-      get(ref(rtdb, `centers/${code}/dutyPlans`)).catch(() => null),
-      get(ref(rtdb, `centers/${code}/Duty_State_Store`)).catch(() => null)
-    ]);
+    const paths = [
+      `centers/${code}/dutyPlans/${fk}`,
+      `centers/${code}/dutyPlans`,
+      `centers/${code}/Duty_State_Store`,
+      `centers/${code}/duty_state_store`
+    ];
+    const snaps = await Promise.all(paths.map((p) => get(ref(rtdb, p)).catch(() => null)));
 
     let combined = {};
     let foundAny = false;
@@ -482,15 +532,17 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       Object.assign(combined, res.dutyMap);
     };
 
-    if (planSnap?.exists()) mergeRes(parseDutyFromNode(planSnap.val(), dateStr, shiftStr));
-    if (!Object.keys(combined).length && flatSnap?.exists()) {
-      const rawFlat = flatSnap.val() || {};
-      const matchedKeyEntry = Object.entries(rawFlat).find(([k]) => String(k).trim().toLowerCase() === fk.toLowerCase())?.[1];
-      if (matchedKeyEntry) mergeRes(parseDutyFromNode(matchedKeyEntry, dateStr, shiftStr));
+    if (snaps[0]?.exists()) mergeRes(parseDutyFromNode(snaps[0].val(), dateStr, shiftStr));
+    if (!Object.keys(combined).length && snaps[1]?.exists()) {
+      const rawFlat = snaps[1].val() || {};
+      const matched = Object.entries(rawFlat).find(([k]) => String(k).trim().toLowerCase() === fk.toLowerCase())?.[1];
+      if (matched) mergeRes(parseDutyFromNode(matched, dateStr, shiftStr));
       if (!Object.keys(combined).length) mergeRes(parseDutyFromNode(rawFlat, dateStr, shiftStr));
     }
-    if (!Object.keys(combined).length && legacySnap?.exists()) {
-      mergeRes(parseDutyFromNode(legacySnap.val(), dateStr, shiftStr));
+    for (const idx of [2, 3]) {
+      if (!Object.keys(combined).length && snaps[idx]?.exists()) {
+        mergeRes(parseDutyFromNode(snaps[idx].val(), dateStr, shiftStr));
+      }
     }
 
     return { dutyMap: combined, foundRecord: foundAny };
@@ -516,6 +568,12 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
 
     try {
       const code = await getMyCentreCode();
+      if (!staffMaster.length) {
+        const fetchedStaff = await loadStaffFallback(code);
+        if (destroyed || seq !== loadSeq) return;
+        if (fetchedStaff.length) staffMaster = fetchedStaff;
+      }
+
       const [dayData, savedBundle] = await Promise.all([
         loadExamDayStudents(activeDate, activeShift, username),
         loadSavedDutyForFrame(code, activeDate, activeShift)
@@ -621,11 +679,17 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     if (destroyed || !code) return;
     unsubStaff = onValue(ref(rtdb, `centers/${code}/staff`), (snap) => {
       if (destroyed) return;
-      const val = snap.exists() ? snap.val() : {};
-      staffMaster = Object.values(val || {}).filter((s) => s && s.name).map((s) => ({
-        name: String(s.name).trim(), designation: String(s.designation || "Assistant").trim()
-      }));
-      loadFrameData();
+      const parsed = parseStaffListFromRaw(snap.exists() ? snap.val() : null, username);
+      if (parsed.length) {
+        staffMaster = parsed;
+        loadFrameData();
+      } else {
+        loadStaffFallback(code).then((fb) => {
+          if (destroyed || !fb.length) return;
+          staffMaster = fb;
+          loadFrameData();
+        });
+      }
     });
     unsubRooms = onValue(ref(rtdb, `centers/${code}/rooms`), (snap) => {
       if (destroyed) return;
