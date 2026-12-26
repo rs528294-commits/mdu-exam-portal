@@ -1,291 +1,601 @@
+import { ref, get } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { rtdb } from "../config/firebase-config.js";
 import {
-  loadBillingDatesAndStaff,
-  generateAllCategoryBills,
-  loadBeneficiarySummary
-} from "../services/billing.service.js";
-import { normDateISO, isTruthy, makeFrameKey } from "../services/center-db.service.js";
-import { subscribeCenterSection } from "../services/center-db.service.js";
+  getMyCentreCode,
+  getMyUsername,
+  subscribeCenterSection,
+  normDateISO,
+  normShift,
+  isTruthy,
+  makeFrameKey,
+  normUser
+} from "../services/center-db.service.js";
 import { saveFrameModuleLock } from "../services/master-control.service.js";
 
 function esc(v) {
   return String(v ?? "")
-    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
-function fmtDMY(iso) {
+function fmtDate(iso) {
   const p = String(iso || "").split("-");
   return p.length === 3 && p[0].length === 4 ? `${p[2]}-${p[1]}-${p[0]}` : iso || "";
 }
 
-function fmtDM(iso) {
+function fmtShort(iso) {
   const p = String(iso || "").split("-");
   return p.length === 3 && p[0].length === 4 ? `${p[2]}-${p[1]}` : iso || "";
 }
 
-export function mountBillingModule(container, { username, frame }) {
-  const baseDate = normDateISO(frame?.date) || new Date().toISOString().slice(0, 10);
-  const activeShift = frame?.shift || "Morning";
+function normName(n) {
+  return String(n ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+function isSunday(iso) {
+  const p = String(iso || "").split("-");
+  if (p.length !== 3) return false;
+  return new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2])).getDay() === 0;
+}
+
+function numberToIndianWords(num) {
+  let n = Math.round(Number(num) || 0);
+  if (n === 0) return "ZERO ONLY";
+  const ones = ["", "ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE", "TEN", "ELEVEN", "TWELVE", "THIRTEEN", "FOURTEEN", "FIFTEEN", "SIXTEEN", "SEVENTEEN", "EIGHTEEN", "NINETEEN"];
+  const tens = ["", "", "TWENTY", "THIRTY", "FORTY", "FIFTY", "SIXTY", "SEVENTY", "EIGHTY", "NINETY"];
+  const two = (x) => (x < 20 ? ones[x] : tens[Math.floor(x / 10)] + (x % 10 ? " " + ones[x % 10] : ""));
+  const three = (x) => (x < 100 ? two(x) : ones[Math.floor(x / 100)] + " HUNDRED" + (x % 100 ? " " + two(x % 100) : ""));
+  let out = "";
+  const cr = Math.floor(n / 10000000); n %= 10000000;
+  const lk = Math.floor(n / 100000); n %= 100000;
+  const th = Math.floor(n / 1000); n %= 1000;
+  if (cr) out += three(cr) + " CRORE ";
+  if (lk) out += two(lk) + " LAKH ";
+  if (th) out += two(th) + " THOUSAND ";
+  if (n) out += three(n);
+  return out.trim() + " ONLY";
+}
+
+function getStandardRate(roleStr) {
+  const r = String(roleStr || "").toLowerCase().trim();
+  if (r.includes("supdt.-in-chief") || r.includes("chief superintendent")) return 250;
+  if (r.includes("center superintendent") || r.includes("centre superintendent") || r.includes("centre supdt")) return 250;
+  if (r.includes("deputy superintendent") || r.includes("dy. supdt")) return 200;
+  if (r.includes("assistant") || r.includes("asstt")) return 175;
+  if (r.includes("chief clerk") || r.includes("clerk-in-chief") || r.includes("clerk")) return 160;
+  if (r.includes("daftri") || r.includes("daftari") || r.includes("water") || r.includes("sweeper") || r.includes("chowkidar")) return 130;
+  return 175;
+}
+
+function isTeachingRole(roleStr) {
+  const r = String(roleStr || "").toLowerCase();
+  return r.includes("superintendent") || r.includes("supdt") || r.includes("assistant");
+}
+
+function normalizeCat2Role(roleStr) {
+  const r = String(roleStr || "").trim();
+  const low = r.toLowerCase();
+  if (low.includes("center superintendent") || low.includes("centre superintendent") || low.includes("centre supdt")) return "Centre Supdt.";
+  if (low.includes("deputy superintendent") || low.includes("dy. supdt")) return "Dy. Supdt";
+  if (low.includes("assistant") || low.includes("asstt")) return "ASSISTANT";
+  if (low.includes("clerk")) return "CENTRE CLERK";
+  if (low.includes("daftri") || low.includes("daftari")) return "DAFTRI";
+  if (low.includes("water")) return "WATER MAN";
+  if (low.includes("chowkidar")) return "CHOWKIDAR";
+  if (low.includes("sweeper")) return "SWEEPER";
+  return r.toUpperCase();
+}
+
+function extractBillingLock(raw, dateStr, shiftStr) {
+  if (!raw || typeof raw !== "object") return false;
+  const dt = normDateISO(dateStr);
+  const sh = normShift(shiftStr).toLowerCase();
+  const fk = `${dt}_${sh}`;
+  const entry = Object.entries(raw).find(([k]) => String(k).trim().toLowerCase() === fk)?.[1];
+  if (entry && typeof entry === "object") {
+    if (entry.billing && typeof entry.billing === "object") return isTruthy(entry.billing.locked);
+    if (entry.billing !== undefined) return isTruthy(entry.billing);
+  }
+  return Object.values(raw).some((item) => {
+    if (!item || typeof item !== "object") return false;
+    const mod = String(item.ModuleKey ?? item.moduleKey ?? "").trim().toLowerCase();
+    return mod === "billing" && normDateISO(item.Date ?? item.date) === dt && String(item.Shift ?? item.shift ?? "").trim().toLowerCase() === sh && isTruthy(item.IsLocked ?? item.isLocked ?? item.locked);
+  });
+}
+
+function flattenDutyRecords(rawDuty) {
+  const out = [];
+  if (!rawDuty || typeof rawDuty !== "object") return out;
+
+  const pushEntry = (dt, sh, strength, name, val) => {
+    const cleanDate = normDateISO(dt);
+    const cleanShift = normShift(sh);
+    const cleanName = String(name || "").replace(/\s+/g, " ").trim();
+    if (!cleanDate || !cleanName) return;
+    const obj = typeof val === "object" && val !== null ? val : { room: String(val || "") };
+    out.push({
+      date: cleanDate,
+      shift: cleanShift,
+      strength: Number(strength ?? obj.shiftStrength ?? 0) || 0,
+      name: cleanName,
+      room: String(obj.room ?? obj.RoomAssigned ?? "").trim(),
+      role: String(obj.role ?? obj.EffectiveRole ?? obj.baseDesig ?? "Assistant").trim(),
+      baseDesig: String(obj.baseDesig ?? obj.BaseDesignation ?? obj.role ?? "Assistant").trim()
+    });
+  };
+
+  Object.entries(rawDuty).forEach(([k, node]) => {
+    if (!node || typeof node !== "object") return;
+    if (node.assignments && typeof node.assignments === "object") {
+      const m = String(k).match(/^(\d{4}-\d{2}-\d{2})_(morning|evening)$/i);
+      const dt = normDateISO(node.date ?? node.Date ?? (m ? m[1] : ""));
+      const sh = normShift(node.shift ?? node.Shift ?? (m ? m[2] : "Morning"));
+      Object.entries(node.assignments).forEach(([name, val]) => pushEntry(dt, sh, node.shiftStrength, name, val));
+      return;
+    }
+    const walk = (obj) => {
+      if (!obj || typeof obj !== "object") return;
+      if (Array.isArray(obj)) return obj.forEach(walk);
+      const name = obj.StaffName ?? obj.staffName ?? obj["Staff Name"] ?? obj.name;
+      if (name) {
+        pushEntry(obj.Date ?? obj.date, obj.Shift ?? obj.shift, obj.ShiftStrength ?? obj.shiftStrength, name, obj);
+        return;
+      }
+      Object.values(obj).forEach(walk);
+    };
+    walk(node);
+  });
+
+  return out;
+}
+
+export function mountBillingBoard(container, { username, frame }) {
+  let activeDate = normDateISO(frame?.date) || new Date().toISOString().slice(0, 10);
+  let activeShift = normShift(frame?.shift || "Morning");
   let isLocked = false;
+  let lastLocksRaw = null;
   let lastBundle = null;
   let printOrient = "landscape";
-  let unsubLocks = null;
   let destroyed = false;
 
+  const userKey = normUser(username || getMyUsername() || "pawan");
+
   container.innerHTML = `
+    <style>
+      .bill-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin: 10px 0; }
+      .bill-sheet { background: #fff; color: #000; border: 1.5px solid #000; padding: 14px 18px; font-family: "Times New Roman", serif; margin-bottom: 14px; }
+      .bill-sheet table { width: 100%; border-collapse: collapse; font-size: 11.5px; text-align: center; }
+      .bill-sheet th, .bill-sheet td { border: 1px solid #000; padding: 3px 5px; }
+      .bill-dates-grid { display: flex; flex-wrap: wrap; gap: 8px; max-height: 150px; overflow: auto; }
+    </style>
+
     <div class="subbox row" style="justify-content:space-between;">
       <div class="row">
-        <h3 style="margin:0;">5. 3-Category Remuneration &amp; Billing Engine</h3>
+        <h3 style="margin:0;">5. 3-Category Billing</h3>
         <span id="billLockBadge" class="badge badge-base">Unlocked</span>
       </div>
-      <button type="button" id="billLockBtn" class="warn">Lock Module</button>
+      <div class="row">
+        <button type="button" id="billLockBtn" class="warn">Lock Module</button>
+      </div>
     </div>
 
     <div id="billErr" class="err"></div>
-
-    <div class="subbox row" style="align-items:flex-end;">
-      <div><label class="small fw-bold">From Date:</label><input id="billFrom" type="date" value="${esc(baseDate)}" /></div>
-      <div><label class="small fw-bold">To Date:</label><input id="billTo" type="date" value="${esc(baseDate)}" /></div>
-      <div><label class="small fw-bold">Session Title:</label><input id="billTitle" type="text" value="UG/PG Dec-2026" style="width:155px;" /></div>
-      <div><label class="small fw-bold">Seating Typist:</label><input id="billTypist" type="text" placeholder="Sh. Anand Singh" style="width:165px;" /></div>
-      <button type="button" id="billLoadDatesBtn" class="secondary">Load Saved Dates</button>
-    </div>
+    <div id="billOk" class="ok"></div>
 
     <div class="subbox">
-      <label class="small fw-bold"><input type="checkbox" id="billIncOC" checked /> Include Opening (1) &amp; Closing (1) Duty</label>
-      <div class="row" style="margin-top:8px;">
-        <select id="billOpenCs"><option value="__AUTO__">Auto Opening CS</option><option value="__NONE__">Skip</option></select>
-        <select id="billCloseCs"><option value="__AUTO__">Auto Closing CS</option><option value="__NONE__">Skip</option></select>
-        <select id="billOpenClerk"><option value="__AUTO__">Auto Opening Clerk</option><option value="__NONE__">Skip</option></select>
-        <select id="billCloseClerk"><option value="__AUTO__">Auto Closing Clerk</option><option value="__NONE__">Skip</option></select>
+      <div class="row" style="margin-bottom:8px;">
+        <label class="small fw-bold">From: <input id="billFrom" type="date" /></label>
+        <label class="small fw-bold">To: <input id="billTo" type="date" /></label>
+        <input id="billTitle" value="UG/PG Dec-2026" placeholder="Session Title" style="width:160px;" />
+        <input id="billTypist" placeholder="Seating Plan Typist" style="width:180px;" />
+        <button type="button" id="billLoadDatesBtn" class="secondary">Load Saved Dates</button>
+      </div>
+      <div class="row" style="margin-bottom:8px;">
+        <label class="small fw-bold"><input type="checkbox" id="billOpenClose" checked /> Include Opening &amp; Closing Duty</label>
+        <select id="billOpenCs"><option value="__AUTO__">Opening CS (Auto)</option><option value="__NONE__">None</option></select>
+        <select id="billCloseCs"><option value="__AUTO__">Closing CS (Auto)</option><option value="__NONE__">None</option></select>
+        <select id="billOpenClk"><option value="__AUTO__">Opening Clerk (Auto)</option><option value="__NONE__">None</option></select>
+        <select id="billCloseClk"><option value="__AUTO__">Closing Clerk (Auto)</option><option value="__NONE__">None</option></select>
+      </div>
+      <div id="billDatesBox" class="subbox hidden">
+        <div class="row" style="justify-content:space-between;margin-bottom:6px;">
+          <strong class="small">Date-wise Double Payment Control</strong>
+          <span id="billDaysBadge" class="badge badge-base">0 Days</span>
+        </div>
+        <div id="billDatesGrid" class="bill-dates-grid"></div>
       </div>
     </div>
 
-    <div id="billHolidaysBox" class="subbox hidden">
-      <div class="row" style="justify-content:space-between;margin-bottom:6px;">
-        <strong class="small">Date-wise Double Payment Control:</strong>
-        <span id="billDaysBadge" class="badge badge-base">0 Days</span>
+    <div class="bill-grid">
+      <div class="subbox"><b>Category 1</b><div class="small">Supdt.-in-Chief (@ ₹250)</div><button type="button" class="bill-gen" data-m="CAT1" style="margin-top:8px;width:100%;">Generate CS Bill</button></div>
+      <div class="subbox"><b>Category 2</b><div class="small">Consolidated Matrix Bill</div><button type="button" class="bill-gen secondary" data-m="CAT2" style="margin-top:8px;width:100%;">Generate Consolidated Bill</button></div>
+      <div class="subbox"><b>Category 3</b><div class="small">Chief Clerk (@ ₹160)</div><button type="button" class="bill-gen ghost" data-m="CAT3" style="margin-top:8px;width:100%;">Generate Chief Clerk Bill</button></div>
+    </div>
+
+    <div class="subbox row" style="justify-content:space-between;">
+      <div class="row">
+        <button type="button" class="bill-gen secondary" data-m="SEATING">Seating Typing Bill (₹30/₹50)</button>
+        <button type="button" class="bill-gen ghost" data-m="BEN">Beneficiary ID Sheet</button>
       </div>
-      <div id="billHolidaysGrid" class="row"></div>
+      <button type="button" class="bill-gen" data-m="EXCEL_ALL">Download All-in-One Excel (.xlsx)</button>
     </div>
 
-    <div class="row" style="margin:10px 0;">
-      <button type="button" id="btnCat1">Category 1: Supdt.-in-Chief</button>
-      <button type="button" id="btnCat2" class="secondary">Category 2: Consolidated Bill</button>
-      <button type="button" id="btnCat3" class="ghost">Category 3: Chief Clerk</button>
-      <button type="button" id="btnSeatBill" class="ghost">Seating Typing Bill</button>
-      <button type="button" id="btnBenSheet" class="secondary">Beneficiary ID Sheet</button>
-      <button type="button" id="btnExcelAll">Download All Excel (.xlsx)</button>
-    </div>
-
-    <div id="billWarnBox" class="err hidden"></div>
-
-    <div id="billPreviewCard" class="subbox hidden" style="background:#fff;border-color:#0f172a;">
+    <div id="billPreviewCard" class="subbox hidden" style="margin-top:12px;">
       <div class="row" style="justify-content:space-between;margin-bottom:8px;">
         <strong id="billPreviewTitle">Bill Preview</strong>
         <div class="row">
-          <button type="button" id="billPrintBtn">Print / Save PDF</button>
-          <button type="button" id="billExportBtn" class="secondary">Export Excel (.xlsx)</button>
+          <button type="button" id="billPrintBtn" class="secondary">Print / Save PDF</button>
+          <button type="button" id="billExcelBtn">Export Excel (.xlsx)</button>
         </div>
       </div>
-      <div id="billPreviewArea" style="overflow:auto;color:#000;"></div>
+      <div id="billPreviewArea"></div>
     </div>
   `;
 
-  const setErr = (m) => { container.querySelector("#billErr").textContent = m || ""; };
+  const setErr = (m) => { container.querySelector("#billErr").textContent = m || ""; if (m) container.querySelector("#billOk").textContent = ""; };
+  const setOk = (m) => { container.querySelector("#billOk").textContent = m || ""; if (m) container.querySelector("#billErr").textContent = ""; };
 
-  function fillDropdowns(bundle) {
-    const cs = bundle?.centreSupdts || [];
-    const clk = bundle?.centreClerks || [];
-    const all = bundle?.allStaff || [];
-    const mk = (autoLbl, list) =>
-      `<option value="__AUTO__">${autoLbl}</option><option value="__NONE__">-- Skip --</option>` +
-      list.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("") +
-      all.filter((n) => !list.includes(n)).map((n) => `<option value="${esc(n)}">${esc(n)} (Sub)</option>`).join("");
-    container.querySelector("#billOpenCs").innerHTML = mk("Auto Opening CS", cs);
-    container.querySelector("#billCloseCs").innerHTML = mk("Auto Closing CS", cs);
-    container.querySelector("#billOpenClerk").innerHTML = mk("Auto Opening Clerk", clk);
-    container.querySelector("#billCloseClerk").innerHTML = mk("Auto Closing Clerk", clk);
+  async function readCentreDutyAndStaff() {
+    const code = await getMyCentreCode();
+    const [p1, p2, p3, p4] = await Promise.all([
+      get(ref(rtdb, `centers/${code}/dutyPlans`)).catch(() => null),
+      get(ref(rtdb, `centers/${code}/Duty_State_Store`)).catch(() => null),
+      get(ref(rtdb, `centers/${code}/staff`)).catch(() => null),
+      get(ref(rtdb, `centers/${code}/staffMaster`)).catch(() => null)
+    ]);
+
+    const rawDuty = {
+      ...(p2?.exists() ? p2.val() : {}),
+      ...(p1?.exists() ? p1.val() : {})
+    };
+    const records = flattenDutyRecords(rawDuty);
+
+    const staffRaw = {
+      ...(p4?.exists() ? p4.val() : {}),
+      ...(p3?.exists() ? p3.val() : {})
+    };
+    const staffList = Object.values(staffRaw || {}).filter((s) => s && (s.name || s.Name)).map((s) => ({
+      name: String(s.name ?? s.Name).replace(/\s+/g, " ").trim(),
+      designation: String(s.designation ?? s.Designation ?? "Assistant").trim(),
+      beneficiaryId: String(s.beneficiaryId ?? s.BeneficiaryId ?? s.benId ?? "").trim().toUpperCase()
+    }));
+    return { code, records, staffList };
   }
 
-  function getParams() {
+  function populateOfficerSelects(staffList, records) {
+    const cs = new Set(), clk = new Set(), all = new Set();
+    staffList.forEach((s) => {
+      all.add(s.name);
+      const d = s.designation.toLowerCase();
+      if (d.includes("centre supdt") || d.includes("center supdt") || d.includes("centre superintendent")) cs.add(s.name);
+      if (d.includes("clerk")) clk.add(s.name);
+    });
+    records.forEach((r) => {
+      all.add(r.name);
+      const d = r.role.toLowerCase();
+      if (d.includes("centre supdt") || d.includes("center supdt")) cs.add(r.name);
+      if (d.includes("clerk")) clk.add(r.name);
+    });
+    const fill = (id, label, set) => {
+      const el = container.querySelector(id);
+      const prev = el.value;
+      el.innerHTML = `<option value="__AUTO__">${label} (Auto)</option><option value="__NONE__">None</option>` +
+        [...set].sort().map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+      if (prev) el.value = prev;
+    };
+    fill("#billOpenCs", "Opening CS", cs.size ? cs : all);
+    fill("#billCloseCs", "Closing CS", cs.size ? cs : all);
+    fill("#billOpenClk", "Opening Clerk", clk.size ? clk : all);
+    fill("#billCloseClk", "Closing Clerk", clk.size ? clk : all);
+  }
+
+  async function loadDates() {
+    const fDate = normDateISO(container.querySelector("#billFrom").value);
+    const tDate = normDateISO(container.querySelector("#billTo").value);
+    if (!fDate || !tDate || fDate > tDate) return setErr("Valid From aur To date select karein.");
+
+    const { records, staffList } = await readCentreDutyAndStaff();
+    populateOfficerSelects(staffList, records);
+
+    const byDate = new Map();
+    records.forEach((r) => {
+      if (r.date < fDate || r.date > tDate) return;
+      byDate.set(r.date, (byDate.get(r.date) || 0) + 1);
+    });
+    const dates = [...byDate.keys()].sort();
+    const box = container.querySelector("#billDatesBox");
+    if (!dates.length) {
+      box.classList.add("hidden");
+      return setErr("Is date range mein koi saved duty nahi mili.");
+    }
+    setErr("");
+    box.classList.remove("hidden");
+    container.querySelector("#billDaysBadge").textContent = `${dates.length} Saved Exam Days`;
+    container.querySelector("#billDatesGrid").innerHTML = dates.map((dt) => {
+      const sun = isSunday(dt);
+      return `
+        <div class="subbox" style="padding:6px 8px;">
+          <b>${esc(fmtDate(dt))}</b> ${sun ? '<span class="badge badge-ov">Sun</span>' : ""}
+          <label class="small"><input type="checkbox" class="b-td" value="${dt}" ${sun ? "checked" : ""} /> Teach Double</label>
+          <label class="small"><input type="checkbox" class="b-ntd" value="${dt}" ${sun ? "checked" : ""} /> Non-Teach Double</label>
+        </div>
+      `;
+    }).join("");
+  }
+
+  function buildBundle(records, staffList, fDate, tDate) {
+    const teachSet = new Set([...container.querySelectorAll(".b-td:checked")].map((x) => x.value));
+    const nonTeachSet = new Set([...container.querySelectorAll(".b-ntd:checked")].map((x) => x.value));
+    const includeOC = container.querySelector("#billOpenClose").checked;
+    const openCs = container.querySelector("#billOpenCs").value;
+    const closeCs = container.querySelector("#billCloseCs").value;
+    const openClk = container.querySelector("#billOpenClk").value;
+    const closeClk = container.querySelector("#billCloseClk").value;
+
+    const filtered = records.filter((r) => r.date >= fDate && r.date <= tDate);
+    if (!filtered.length) return null;
+
+    const dates = [...new Set(filtered.map((r) => r.date))].sort();
+    const strengthMap = {};
+    const cat1 = {}, cat3 = {}, cat2 = {}, convClaimed = {};
+
+    filtered.forEach((r) => {
+      const k = `${r.date}||${r.shift}`;
+      strengthMap[k] = Math.max(strengthMap[k] || 0, r.strength || 0);
+      const low = r.role.toLowerCase();
+      const td = teachSet.has(r.date);
+      const ntd = nonTeachSet.has(r.date);
+
+      if (low.includes("supdt.-in-chief") || low.includes("chief superintendent")) {
+        cat1[r.name] = cat1[r.name] || { name: r.name, role: "Supdt.-in-Chief", rate: 250, byDate: {} };
+        cat1[r.name].byDate[r.date] = cat1[r.name].byDate[r.date] || {};
+        cat1[r.name].byDate[r.date][r.shift.toLowerCase()] = { isDouble: td };
+      } else if (low.includes("chief clerk") || low.includes("clerk-in-chief")) {
+        cat3[r.name] = cat3[r.name] || { name: r.name, role: "Clerk-in-Chief", rate: 160, byDate: {} };
+        cat3[r.name].byDate[r.date] = cat3[r.name].byDate[r.date] || {};
+        cat3[r.name].byDate[r.date][r.shift.toLowerCase()] = { isDouble: ntd };
+      } else {
+        const disp = normalizeCat2Role(r.role);
+        const rate = getStandardRate(disp);
+        const isDbl = isTeachingRole(disp) ? td : ntd;
+        const key = `${normName(r.name)}||${disp}`;
+        cat2[key] = cat2[key] || { name: r.name, role: disp, rate, morning: {}, evening: {}, conv: {} };
+        if (r.shift === "Morning") cat2[key].morning[r.date] = { present: true, isDouble: isDbl };
+        else cat2[key].evening[r.date] = { present: true, isDouble: isDbl };
+        if (isDbl) {
+          const pk = normName(r.name);
+          convClaimed[pk] = convClaimed[pk] || {};
+          if (!convClaimed[pk][r.date]) { convClaimed[pk][r.date] = true; cat2[key].conv[r.date] = true; }
+        }
+      }
+    });
+
+    const ensure = (name, role) => {
+      if (!name || name === "__AUTO__" || name === "__NONE__") return;
+      const key = `${normName(name)}||${role}`;
+      if (!cat2[key]) cat2[key] = { name, role, rate: getStandardRate(role), morning: {}, evening: {}, conv: {} };
+    };
+    if (includeOC) {
+      ensure(openCs, "Centre Supdt."); ensure(closeCs, "Centre Supdt.");
+      ensure(openClk, "CENTRE CLERK"); ensure(closeClk, "CENTRE CLERK");
+    }
+
+    const roleOrder = { "Centre Supdt.": 1, "Dy. Supdt": 2, ASSISTANT: 3, "CENTRE CLERK": 4, DAFTRI: 5, "WATER MAN": 6, CHOWKIDAR: 7, SWEEPER: 8 };
+    let oCs = false, cCs = false, oClk = false, cClk = false, cat2Total = 0;
+
+    const cat2Rows = Object.values(cat2)
+      .sort((a, b) => (roleOrder[a.role] || 99) - (roleOrder[b.role] || 99) || a.name.localeCompare(b.name))
+      .map((item, idx) => {
+        let hasOpen = false, hasClose = false;
+        const lowN = normName(item.name);
+        if (includeOC) {
+          if (item.role === "Centre Supdt.") {
+            if (openCs === "__AUTO__" && !oCs) { hasOpen = oCs = true; } else if (normName(openCs) === lowN) hasOpen = true;
+            if (closeCs === "__AUTO__" && !cCs) { hasClose = cCs = true; } else if (normName(closeCs) === lowN) hasClose = true;
+          } else if (item.role === "CENTRE CLERK") {
+            if (openClk === "__AUTO__" && !oClk) { hasOpen = oClk = true; } else if (normName(openClk) === lowN) hasOpen = true;
+            if (closeClk === "__AUTO__" && !cClk) { hasClose = cClk = true; } else if (normName(closeClk) === lowN) hasClose = true;
+          }
+        }
+        let mS = 0, mD = 0, eS = 0, eD = 0;
+        dates.forEach((dt) => {
+          if (item.morning[dt]?.present) { mS++; if (item.morning[dt].isDouble) mD++; }
+          if (item.evening[dt]?.present) { eS++; if (item.evening[dt].isDouble) eD++; }
+        });
+        if (hasOpen) eS++;
+        if (hasClose) eS++;
+        const totalDuties = mS + mD + eS + eD;
+        const conv = Object.keys(item.conv).length * 50;
+        const netPayable = totalDuties * item.rate + conv;
+        cat2Total += netPayable;
+        return { srNo: idx + 1, name: item.name, role: item.role, rate: item.rate, hasOpen, hasClose, morning: item.morning, evening: item.evening, mSingle: mS, mDouble: mD, mGrand: mS + mD, eSingle: eS, eDouble: eD, eGrand: eS + eD, totalDuties, conv, netPayable };
+      });
+
+    const packCat = (map) => Object.values(map).map((p) => {
+      let s = 0, d = 0;
+      const rows = dates.map((dt) => {
+        const e = p.byDate[dt];
+        if (!e) return null;
+        if (e.morning) { s++; if (e.morning.isDouble) d++; }
+        if (e.evening) { s++; if (e.evening.isDouble) d++; }
+        return { date: dt, morning: e.morning, evening: e.evening };
+      }).filter(Boolean);
+      const totalDuties = s + d;
+      const amount = totalDuties * p.rate;
+      return { name: p.name, role: p.role, rate: p.rate, rows, singleDuties: s, doubleDuties: d, totalDuties, amount, amountWords: numberToIndianWords(amount) };
+    });
+
+    let seatingTotal = 0;
+    const seatingRows = dates.map((dt) => {
+      const mStr = strengthMap[`${dt}||Morning`] || 0;
+      const eStr = strengthMap[`${dt}||Evening`] || 0;
+      const mAmt = mStr ? (mStr > 200 ? 50 : 30) : 0;
+      const eAmt = eStr ? (eStr > 200 ? 50 : 30) : 0;
+      seatingTotal += mAmt + eAmt;
+      return { date: dt, mStr, eStr, mAmt, eAmt, total: mAmt + eAmt };
+    });
+
+    const benMap = new Map(staffList.map((s) => [normName(s.name), s.beneficiaryId]));
+    const cat1List = packCat(cat1), cat3List = packCat(cat3);
+    const benRows = [
+      ...cat1List.map((p) => ({ name: p.name, desig: "Supdt in Centre", amount: p.amount, ben: benMap.get(normName(p.name)) || "" })),
+      ...cat2Rows.map((r) => ({ name: r.name, desig: r.role, amount: r.netPayable, ben: benMap.get(normName(r.name)) || "" })),
+      ...cat3List.map((p) => ({ name: p.name, desig: "Clerk-in-Chief", amount: p.amount, ben: benMap.get(normName(p.name)) || "" }))
+    ];
+    if (seatingTotal > 0) {
+      const typist = (container.querySelector("#billTypist").value || "Seating Plan").trim();
+      benRows.push({ name: typist, desig: "Seating Plan", amount: seatingTotal, ben: benMap.get(normName(typist)) || "" });
+    }
+
     return {
-      username,
-      fromDate: container.querySelector("#billFrom").value,
-      toDate: container.querySelector("#billTo").value,
-      teachingDoubleDates: [...container.querySelectorAll(".b-td:checked")].map((e) => e.value),
-      nonTeachingDoubleDates: [...container.querySelectorAll(".b-ntd:checked")].map((e) => e.value),
-      includeOpeningClosing: container.querySelector("#billIncOC").checked,
-      openingCsName: container.querySelector("#billOpenCs").value,
-      closingCsName: container.querySelector("#billCloseCs").value,
-      openingClerkName: container.querySelector("#billOpenClerk").value,
-      closingClerkName: container.querySelector("#billCloseClerk").value,
-      seatingTypist: container.querySelector("#billTypist").value || "Seating Plan"
+      fromDate: fDate, toDate: tDate, dates, strengthMap,
+      category1: cat1List,
+      category2: { rows: cat2Rows, grandTotal: cat2Total, grandTotalWords: numberToIndianWords(cat2Total) },
+      category3: cat3List,
+      seatingBill: { rows: seatingRows, grandTotal: seatingTotal, grandTotalWords: numberToIndianWords(seatingTotal) },
+      beneficiary: { rows: benRows, grandTotal: benRows.reduce((a, x) => a + x.amount, 0) }
     };
   }
 
-  function buildCat13Html(bundle, catKey) {
-    const list = catKey === "CAT1" ? bundle.category1 : bundle.category3;
-    const roleLbl = catKey === "CAT1" ? "Supdt.-in-Chief" : "Clerk-in-Chief";
-    if (!list?.length) return `<div class="err">Is date range mein ${roleLbl} ki duty nahi mili.</div>`;
+  function renderBillHtml(bundle, mode) {
     const prof = window.mduPortal?.getProfile?.() || {};
     const college = (prof.collegeName || "GOVT. COLLEGE SAMPLA").toUpperCase();
     const centre = prof.centreCode || "819";
-    return list.map((p) => `
-      <div style="border:1.5px solid #000;padding:12px;margin-bottom:14px;font-family:'Times New Roman',serif;">
-        <h4 style="text-align:center;margin:0;">OFFICE OF THE PRINCIPAL ${esc(college)}</h4>
-        <p style="text-align:center;font-weight:700;">Bill for <u>${esc(p.name)}</u> (${esc(roleLbl)}) | ${esc(fmtDMY(bundle.fromDate))} to ${esc(fmtDMY(bundle.toDate))} | Centre ${esc(centre)}</p>
-        <table><thead><tr><th>Sr.</th><th>Date</th><th>Morning</th><th>Evening</th><th>Centres</th></tr></thead><tbody>
-          ${p.rows.map((r, i) => `<tr><td>${i + 1}</td><td>${esc(fmtDMY(r.date))}</td><td>${r.morning ? (r.morning.isDouble ? "P (Double)" : "P") : ""}</td><td>${r.evening ? (r.evening.isDouble ? "P (Double)" : "P") : ""}</td><td>${i === 0 ? 1 : ""}</td></tr>`).join("")}
-          <tr class="str-subtotal"><td colspan="2">Total</td><td colspan="2">Single: ${p.singleDuties} + Double: ${p.doubleDuties}</td><td>Total: ${p.totalDuties}</td></tr>
-        </table>
-        <div style="margin-top:8px;font-weight:700;">Amount: ₹${p.amount}/- (Rs. ${esc(p.amountWords)})</div>
-      </div>
-    `).join("");
-  }
+    const title = (container.querySelector("#billTitle").value || "UG/PG").trim();
 
-  function buildCat2Html(bundle) {
-    const rows = bundle.category2?.rows || [];
-    if (!rows.length) return `<div class="err">Is date range mein Category 2 staff ki duty nahi mili.</div>`;
-    const dates = bundle.dates || [];
-    const prof = window.mduPortal?.getProfile?.() || {};
-    const college = (prof.collegeName || "GOVT. COLLEGE SAMPLA").toUpperCase();
-    const centre = prof.centreCode || "819";
-    const title = container.querySelector("#billTitle").value || "UG/PG Dec-2026";
+    if (mode === "CAT1" || mode === "CAT3") {
+      const list = mode === "CAT1" ? bundle.category1 : bundle.category3;
+      if (!list.length) return `<div class="err">Is range mein koi record nahi mila.</div>`;
+      return list.map((p) => `
+        <div class="bill-sheet">
+          <h4 style="text-align:center;margin:0;">OFFICE OF THE PRINCIPAL ${esc(college)}</h4>
+          <p style="text-align:center;font-weight:700;">Bill for <u>${esc(p.name)}</u> (${esc(p.role)}) | ${esc(fmtDate(bundle.fromDate))} to ${esc(fmtDate(bundle.toDate))} | Centre ${esc(centre)}</p>
+          <table><thead><tr><th>Sr.</th><th>Date</th><th>Morning</th><th>Evening</th><th>Centres</th></tr></thead><tbody>
+            ${p.rows.map((r, i) => `<tr><td>${i + 1}</td><td>${esc(fmtDate(r.date))}</td><td>${r.morning ? (r.morning.isDouble ? "P (Double)" : "P") : ""}</td><td>${r.evening ? (r.evening.isDouble ? "P (Double)" : "P") : ""}</td><td>${i === 0 ? "1" : ""}</td></tr>`).join("")}
+            <tr><td colspan="2"><b>Total</b></td><td colspan="2"><b>Single: ${p.singleDuties} + Double: ${p.doubleDuties}</b></td><td><b>Total: ${p.totalDuties}</b></td></tr>
+          </tbody></table>
+          <div style="margin-top:8px;font-weight:700;">Amount: ₹${p.amount}/- (Rs. ${p.amountWords})</div>
+        </div>
+      `).join("");
+    }
 
+    if (mode === "SEATING") {
+      const sb = bundle.seatingBill;
+      return `
+        <div class="bill-sheet">
+          <h4 style="text-align:center;margin:0;">${esc(college)} — Seating Plan Remuneration Bill</h4>
+          <table><thead><tr><th>Date</th><th>Rate</th><th>M Str</th><th>E Str</th><th>M Amt</th><th>E Amt</th><th>Total</th></tr></thead><tbody>
+            ${sb.rows.map((r, i) => `<tr><td>${esc(fmtDate(r.date))}</td>${i === 0 ? `<td rowspan="${sb.rows.length}">≤200: ₹30, &gt;200: ₹50</td>` : ""}<td>${r.mStr}</td><td>${r.eStr}</td><td>${r.mAmt}</td><td>${r.eAmt}</td><td><b>${r.total}</b></td></tr>`).join("")}
+            <tr><td colspan="6" style="text-align:right;"><b>Total</b></td><td><b>₹${sb.grandTotal}/-</b></td></tr>
+          </tbody></table>
+          <div style="margin-top:8px;font-weight:700;">In Words: Rs. ${sb.grandTotalWords}</div>
+        </div>
+      `;
+    }
+
+    if (mode === "BEN") {
+      const b = bundle.beneficiary;
+      return `
+        <div class="bill-sheet">
+          <h4 style="text-align:center;margin:0;">Office of the Principal, ${esc(college)} (Centre ${esc(centre)})</h4>
+          <table><thead><tr><th>Sr.</th><th>Name</th><th>Designation</th><th>Amount</th><th>Beneficiary ID</th></tr></thead><tbody>
+            ${b.rows.map((r, i) => `<tr><td>${i + 1}</td><td style="text-align:left;"><b>${esc(r.name)}</b></td><td style="text-align:left;">${esc(r.desig)}</td><td style="text-align:right;"><b>${r.amount}/-</b></td><td><b>${esc(r.ben || "-")}</b></td></tr>`).join("")}
+            <tr><td colspan="3"><b>Total</b></td><td style="text-align:right;"><b>₹${b.grandTotal}/-</b></td><td></td></tr>
+          </tbody></table>
+        </div>
+      `;
+    }
+
+    const dates = bundle.dates;
+    const rows = bundle.category2.rows;
+    if (!rows.length) return `<div class="err">Category 2 mein koi record nahi mila.</div>`;
     return `
-      <div style="font-family:'Times New Roman',serif;font-size:11px;">
+      <div class="bill-sheet">
         <h4 style="text-align:center;margin:0;">MAHARSHI DAYANAND UNIVERSITY ROHTAK</h4>
-        <div style="font-weight:700;margin:4px 0 6px;">Bill for ${esc(title)} (${esc(fmtDMY(bundle.fromDate))} to ${esc(fmtDMY(bundle.toDate))}) — ${esc(college)} (${esc(centre)})</div>
+        <div style="font-weight:700;margin:4px 0 8px 0;">Bill for ${esc(title)} (${esc(fmtDate(bundle.fromDate))} to ${esc(fmtDate(bundle.toDate))}) — ${esc(college)} (${esc(centre)})</div>
         <table><thead>
-          <tr><th rowspan="2">Sr.</th><th rowspan="2">Name</th><th rowspan="2">Role</th><th rowspan="2">Session</th><th rowspan="2">Open</th><th colspan="${dates.length}">Dates</th><th rowspan="2">Close</th><th rowspan="2">Single</th><th rowspan="2">Double</th><th rowspan="2">Sess Tot</th><th rowspan="2">M+E</th><th rowspan="2">Rate</th><th rowspan="2">Conv.</th><th rowspan="2">Net</th></tr>
-          <tr>${dates.map((d) => `<th>${esc(fmtDM(d))}</th>`).join("")}</tr>
+          <tr><th rowspan="2">Sr.</th><th rowspan="2">Name</th><th rowspan="2">Designation</th><th rowspan="2">Session</th><th rowspan="2">Open</th><th colspan="${dates.length}">Dates</th><th rowspan="2">Close</th><th rowspan="2">Single</th><th rowspan="2">Double</th><th rowspan="2">Ses. Tot</th><th rowspan="2">M+E</th><th rowspan="2">Rate</th><th rowspan="2">Conv.</th><th rowspan="2">Net</th></tr>
+          <tr>${dates.map((d) => `<th>${esc(fmtShort(d))}</th>`).join("")}</tr>
         </thead><tbody>
           ${rows.map((r) => `
             <tr>
               <td rowspan="2">${r.srNo}</td><td rowspan="2" style="text-align:left;"><b>${esc(r.name)}</b></td><td rowspan="2">${esc(r.role)}</td>
-              <td>Morning</td><td></td>${dates.map((d) => `<td>${r.morningMarks[d]?.present ? (r.morningMarks[d].isDouble ? "P*" : "P") : ""}</td>`).join("")}<td></td><td>${r.mSingle}</td><td>${r.mDouble}</td><td>${r.mGrand}</td>
-              <td rowspan="2"><b>${r.totalDuties}</b></td><td rowspan="2">${r.rate}</td><td rowspan="2">${r.localConveyance}</td><td rowspan="2"><b>${r.netPayable}</b></td>
+              <td>M</td><td></td>${dates.map((d) => `<td>${r.morning[d]?.present ? (r.morning[d].isDouble ? "P*" : "P") : ""}</td>`).join("")}<td></td><td>${r.mSingle}</td><td>${r.mDouble}</td><td>${r.mGrand}</td>
+              <td rowspan="2"><b>${r.totalDuties}</b></td><td rowspan="2">${r.rate}</td><td rowspan="2">${r.conv}</td><td rowspan="2"><b>${r.netPayable}</b></td>
             </tr>
-            <tr><td>Evening</td><td>${r.hasOpening ? "P" : ""}</td>${dates.map((d) => `<td>${r.eveningMarks[d]?.present ? (r.eveningMarks[d].isDouble ? "P*" : "P") : ""}</td>`).join("")}<td>${r.hasClosing ? "P" : ""}</td><td>${r.eSingle}</td><td>${r.eDouble}</td><td>${r.eGrand}</td></tr>
+            <tr>
+              <td>E</td><td>${r.hasOpen ? "P" : ""}</td>${dates.map((d) => `<td>${r.evening[d]?.present ? (r.evening[d].isDouble ? "P*" : "P") : ""}</td>`).join("")}<td>${r.hasClose ? "P" : ""}</td><td>${r.eSingle}</td><td>${r.eDouble}</td><td>${r.eGrand}</td>
+            </tr>
           `).join("")}
-          <tr class="str-grand"><td colspan="${dates.length + 13}" style="text-align:left;">Total Rs. ${esc(bundle.category2.grandTotalWords)}</td><td>TOTAL</td><td>₹${bundle.category2.grandTotal}</td></tr>
+          <tr><td colspan="${dates.length + 12}" style="text-align:left;"><b>Total Rs. ${bundle.category2.grandTotalWords}</b></td><td><b>TOTAL</b></td><td><b>₹${bundle.category2.grandTotal}</b></td></tr>
         </tbody></table>
       </div>
     `;
   }
 
-  function buildSeatingBillHtml(bundle) {
-    const sb = bundle.seatingBill;
-    const typist = container.querySelector("#billTypist").value || "Centre Clerk";
-    return `
-      <div style="border:1.5px solid #000;padding:12px;font-family:'Times New Roman',serif;">
-        <h4 style="text-align:center;margin:0;">Seating Plan Remuneration Bill — ${esc(typist)}</h4>
-        <table><thead><tr><th>Date</th><th>Morning Str</th><th>Evening Str</th><th>Morning ₹</th><th>Evening ₹</th><th>Total ₹</th></tr></thead><tbody>
-          ${sb.rows.map((r) => `<tr><td>${esc(fmtDMY(r.date))}</td><td>${r.mStrength}</td><td>${r.eStrength}</td><td>${r.mAmount}</td><td>${r.eAmount}</td><td><b>${r.totalAmount}</b></td></tr>`).join("")}
-          <tr class="str-grand"><td colspan="5" style="text-align:right;">Total:</td><td>₹${sb.grandTotal}/-</td></tr>
-        </tbody></table>
-        <div style="margin-top:8px;font-weight:700;">In Words: Rs. ${esc(sb.grandTotalWords)}</div>
-      </div>
-    `;
-  }
-
-  function exportAllExcel() {
-    if (!lastBundle || typeof window.XLSX === "undefined") return;
+  function exportExcel(bundle) {
+    if (typeof window.XLSX === "undefined" || !bundle) return;
     const wb = window.XLSX.utils.book_new();
-    const cat2Rows = lastBundle.category2?.rows || [];
-    if (cat2Rows.length) {
-      const aoa = [["Sr.", "Name", "Role", "M+E Duty", "Rate", "Conv.", "Net Payable"],
-        ...cat2Rows.map((r) => [r.srNo, r.name, r.role, r.totalDuties, r.rate, r.localConveyance, r.netPayable])];
-      window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(aoa), "Consolidated_Bill");
-    }
-    const sRows = lastBundle.seatingBill?.rows || [];
-    if (sRows.length) {
-      const aoaS = [["Date", "Morning Str", "Evening Str", "Morning Amt", "Evening Amt", "Total"],
-        ...sRows.map((r) => [fmtDMY(r.date), r.mStrength, r.eStrength, r.mAmount, r.eAmount, r.totalAmount])];
-      window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(aoaS), "Seating_Bill");
-    }
-    window.XLSX.writeFile(wb, `MDU_Bills_${lastBundle.fromDate}_to_${lastBundle.toDate}.xlsx`);
+    const c2 = [["Sr.", "Name", "Designation", "M+E Duty", "Rate", "Conveyance", "Net Payable"],
+      ...bundle.category2.rows.map((r) => [r.srNo, r.name, r.role, r.totalDuties, r.rate, r.conv, r.netPayable])];
+    window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(c2), "Consolidated_Bill");
+    const ben = [["Sr.", "Name", "Designation", "Amount", "Beneficiary ID"],
+      ...bundle.beneficiary.rows.map((r, i) => [i + 1, r.name, r.desig, r.amount, r.ben])];
+    window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(ben), "Beneficiary_Summary");
+    window.XLSX.writeFile(wb, `MDU_Bills_${bundle.fromDate}_to_${bundle.toDate}.xlsx`);
   }
 
-  async function runBill(mode) {
+  container.querySelector("#billLoadDatesBtn").addEventListener("click", loadDates);
+
+  container.querySelectorAll(".bill-gen").forEach((btn) => btn.addEventListener("click", async () => {
+    const mode = btn.dataset.m;
+    const fDate = normDateISO(container.querySelector("#billFrom").value) || activeDate;
+    const tDate = normDateISO(container.querySelector("#billTo").value) || activeDate;
+    const { records, staffList } = await readCentreDutyAndStaff();
+    const bundle = buildBundle(records, staffList, fDate, tDate);
+    if (!bundle) return setErr("Selected range mein koi duty record nahi mila.");
     setErr("");
-    const p = getParams();
-    if (!p.fromDate || !p.toDate) return setErr("From Date aur To Date select karein.");
-    const res = await generateAllCategoryBills(p);
-    if (!res.success) return setErr(res.msg);
-    lastBundle = res;
+    lastBundle = bundle;
+    printOrient = mode === "CAT2" || mode === "EXCEL_ALL" ? "landscape" : "portrait";
     container.querySelector("#billPreviewCard").classList.remove("hidden");
-    const area = container.querySelector("#billPreviewArea");
-    if (mode === "CAT1") { printOrient = "portrait"; container.querySelector("#billPreviewTitle").textContent = "Category 1: Supdt.-in-Chief Bill"; area.innerHTML = buildCat13Html(res, "CAT1"); }
-    else if (mode === "CAT3") { printOrient = "portrait"; container.querySelector("#billPreviewTitle").textContent = "Category 3: Chief Clerk Bill"; area.innerHTML = buildCat13Html(res, "CAT3"); }
-    else if (mode === "SEATING") { printOrient = "portrait"; container.querySelector("#billPreviewTitle").textContent = "Seating Plan Typing Bill"; area.innerHTML = buildSeatingBillHtml(res); }
-    else { printOrient = "landscape"; container.querySelector("#billPreviewTitle").textContent = "Category 2: Consolidated Bill"; area.innerHTML = buildCat2Html(res); if (mode === "EXCEL_ALL") exportAllExcel(); }
-  }
+    container.querySelector("#billPreviewTitle").textContent = `Bill Preview (${mode})`;
+    container.querySelector("#billPreviewArea").innerHTML = renderBillHtml(bundle, mode === "EXCEL_ALL" ? "CAT2" : mode);
+    if (mode === "EXCEL_ALL") exportExcel(bundle);
+  }));
 
-  container.querySelector("#billLoadDatesBtn").addEventListener("click", async () => {
-    setErr("");
-    const p = getParams();
-    const bundle = await loadBillingDatesAndStaff(p);
-    fillDropdowns(bundle);
-    const box = container.querySelector("#billHolidaysBox");
-    if (!bundle.dates.length) { box.classList.add("hidden"); return setErr("Is range mein koi saved duty nahi mili."); }
-    box.classList.remove("hidden");
-    container.querySelector("#billDaysBadge").textContent = `${bundle.dates.length} Saved Days`;
-    container.querySelector("#billHolidaysGrid").innerHTML = bundle.dates.map((d) => `
-      <span class="badge badge-base">${esc(fmtDMY(d.date))}${d.isSunday ? " (Sun)" : ""}
-        <label style="margin-left:6px;"><input type="checkbox" class="b-td" value="${esc(d.date)}" ${d.isSunday ? "checked" : ""} /> T-2x</label>
-        <label style="margin-left:4px;"><input type="checkbox" class="b-ntd" value="${esc(d.date)}" ${d.isSunday ? "checked" : ""} /> NT-2x</label>
-      </span>
-    `).join("");
-  });
-
-  container.querySelector("#btnCat1").addEventListener("click", () => runBill("CAT1"));
-  container.querySelector("#btnCat2").addEventListener("click", () => runBill("CAT2"));
-  container.querySelector("#btnCat3").addEventListener("click", () => runBill("CAT3"));
-  container.querySelector("#btnSeatBill").addEventListener("click", () => runBill("SEATING"));
-  container.querySelector("#btnExcelAll").addEventListener("click", () => runBill("EXCEL_ALL"));
-  container.querySelector("#billExportBtn").addEventListener("click", exportAllExcel);
-
-  container.querySelector("#btnBenSheet").addEventListener("click", async () => {
-    setErr("");
-    const res = await loadBeneficiarySummary(getParams());
-    if (!res.success) return setErr(res.msg);
-    const warn = container.querySelector("#billWarnBox");
-    if (res.sharedIdWarnings?.length) {
-      warn.classList.remove("hidden");
-      warn.textContent = "Shared Beneficiary ID: " + res.sharedIdWarnings.map((w) => `${w.beneficiaryId} (${w.names.join(", ")})`).join(" | ");
-    } else warn.classList.add("hidden");
-
-    printOrient = "portrait";
-    container.querySelector("#billPreviewCard").classList.remove("hidden");
-    container.querySelector("#billPreviewTitle").textContent = "Beneficiary ID Summary Sheet";
-    container.querySelector("#billPreviewArea").innerHTML = `
-      <table><thead><tr><th>Sr.</th><th>Name</th><th>Designation</th><th>Amount</th><th>Beneficiary ID</th></tr></thead><tbody>
-        ${res.rows.map((r, i) => `<tr><td>${i + 1}</td><td><b>${esc(r.name)}</b></td><td>${esc(r.designation)}</td><td><b>${r.amount}/-</b></td><td>${esc(r.beneficiaryId || "-")}</td></tr>`).join("")}
-        <tr class="str-grand"><td colspan="3" style="text-align:right;">Total</td><td>₹${res.grandTotal}/-</td><td></td></tr>
-      </tbody></table>
-    `;
-  });
+  container.querySelector("#billExcelBtn").addEventListener("click", () => lastBundle && exportExcel(lastBundle));
 
   container.querySelector("#billPrintBtn").addEventListener("click", () => {
     const html = container.querySelector("#billPreviewArea").innerHTML;
+    if (!html) return;
     const w = window.open("", "_blank");
-    w.document.write(`<!DOCTYPE html><html><head><title>MDU Bill</title><style>@page{size:A4 ${printOrient};margin:7mm;}body{font-family:"Times New Roman",serif;color:#000;}table{width:100%;border-collapse:collapse;font-size:11px;text-align:center;}th,td{border:1.5px solid #000;padding:3px;}.str-subtotal td{background:#e2e8f0;font-weight:700;}.str-grand td{background:#d1fae5;font-weight:800;}</style></head><body>${html}<script>setTimeout(()=>window.print(),300)<\/script></body></html>`);
+    w.document.write(`<!DOCTYPE html><html><head><title>MDU Bill</title><style>@page{size:A4 ${printOrient};margin:8mm;}body{font-family:"Times New Roman",serif;color:#000;}.bill-sheet{border:1.5px solid #000;padding:12px;}table{width:100%;border-collapse:collapse;font-size:11px;text-align:center;}th,td{border:1px solid #000;padding:3px 5px;}</style></head><body>${html}<script>setTimeout(()=>window.print(),300)<\/script></body></html>`);
     w.document.close();
   });
 
   container.querySelector("#billLockBtn").addEventListener("click", async () => {
-    await saveFrameModuleLock(baseDate, activeShift, "billing", !isLocked, username);
+    await saveFrameModuleLock(activeDate, activeShift, "billing", !isLocked, userKey);
+    const code = await getMyCentreCode();
+    const snap = await get(ref(rtdb, `centers/${code}/locks`)).catch(() => null);
+    lastLocksRaw = snap?.exists() ? snap.val() : lastLocksRaw;
+    isLocked = extractBillingLock(lastLocksRaw, activeDate, activeShift);
+    container.querySelector("#billLockBadge").textContent = isLocked ? "Locked" : "Unlocked";
+    container.querySelector("#billLockBtn").textContent = isLocked ? "Unlock Module" : "Lock Module";
+    setOk(isLocked ? "Billing locked." : "Billing unlocked.");
   });
 
-  unsubLocks = subscribeCenterSection("locks", (raw) => {
+  subscribeCenterSection("locks", (raw) => {
     if (destroyed) return;
-    const fk = makeFrameKey(baseDate, activeShift).toLowerCase();
-    const entry = raw && Object.entries(raw).find(([k]) => k.toLowerCase() === fk)?.[1];
-    isLocked = isTruthy(entry?.billing ?? entry?.locked);
+    lastLocksRaw = raw;
+    isLocked = extractBillingLock(raw, activeDate, activeShift);
     container.querySelector("#billLockBadge").textContent = isLocked ? "Locked" : "Unlocked";
     container.querySelector("#billLockBtn").textContent = isLocked ? "Unlock Module" : "Lock Module";
   });
 
-  return () => { destroyed = true; unsubLocks?.(); };
+  container.querySelector("#billFrom").value = activeDate;
+  container.querySelector("#billTo").value = activeDate;
+
+  return () => { destroyed = true; };
 }
