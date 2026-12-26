@@ -1,4 +1,4 @@
-import { ref, get, set, update, remove } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { ref, get, set, remove } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { rtdb } from "../config/firebase-config.js";
 
 function esc(v) {
@@ -87,7 +87,23 @@ function computeMemoShiftTotals(rawMemo, targetUser, ignoreUser) {
     }
 
     const studentsObj = info.students && typeof info.students === "object" ? info.students : {};
-    Object.entries(studentsObj).forEach(([rollKey, st]) => {
+    const rollEntries = Object.entries(studentsObj);
+
+    if (!rollEntries.length) {
+      const pCnt = Number(info.presentCount ?? info.present ?? 0) || 0;
+      const aCnt = Number(info.absentCount ?? info.absent ?? 0) || 0;
+      const eCnt = Number(info.extraCount ?? info.extraSheets ?? 0) || 0;
+      if (pCnt > 0 || aCnt > 0 || eCnt > 0) {
+        const sObj = shiftMap[dsKey];
+        sObj.appeared += pCnt;
+        sObj.absent += aCnt;
+        sObj.extra += eCnt;
+        sObj.consumed = sObj.appeared + sObj.extra;
+      }
+      return;
+    }
+
+    rollEntries.forEach(([rollKey, st]) => {
       if (!st || typeof st !== "object") return;
       const roll = String(st.roll ?? st.rollNumber ?? rollKey ?? "").trim();
       if (!roll) return;
@@ -147,6 +163,34 @@ function computeMemoShiftTotals(rawMemo, targetUser, ignoreUser) {
     .map((k) => shiftMap[k]);
 }
 
+function buildFallbackShiftsFromAnswerBooks(rawBooks) {
+  if (!rawBooks || typeof rawBooks !== "object") return [];
+  const map = {};
+  Object.values(rawBooks).forEach((row) => {
+    if (!row || typeof row !== "object") return;
+    const dt = normDateISO(row["Exam Date"] ?? row.date ?? "");
+    const sh = normShift(row.Shift ?? row.shift ?? "Morning");
+    if (!dt) return;
+    const appeared = Number(row["Present Students (Base Sheets)"] ?? row.presentCount ?? 0) || 0;
+    const extra = Number(row["Extra Sheets (UMC 2nd)"] ?? row.extraCount ?? 0) || 0;
+    const consumed = Number(row["Total Sheets Consumed"] ?? (appeared + extra)) || (appeared + extra);
+    const rollsTxt = String(row["Extra Sheet Roll Nos"] ?? "").trim();
+    const extraRolls = rollsTxt && rollsTxt.toLowerCase() !== "none" ? rollsTxt.split(/,\s*/).filter(Boolean) : [];
+    const key = `${dt}||${sh}`;
+    if (!map[key]) {
+      map[key] = { date: dt, shift: sh, appeared, absent: 0, umc: extra, extra, consumed, extraRolls };
+    }
+  });
+  return Object.keys(map)
+    .sort((a, b) => {
+      const [da, sa] = a.split("||");
+      const [db, sb] = b.split("||");
+      if (da !== db) return da.localeCompare(db);
+      return (sa === "Morning" ? 0 : 1) - (sb === "Morning" ? 0 : 1);
+    })
+    .map((k) => map[k]);
+}
+
 function mapToEntries(rawObj, filterUser, ignoreUser) {
   if (!rawObj || typeof rawObj !== "object") return [];
   const uTarget = normUser(filterUser);
@@ -194,6 +238,7 @@ export function mountBookRegisterModule(container, ctx = {}) {
 
   let cache = {
     memoShifts: [],
+    memoSource: "memoStates",
     chief: [],
     centre: [],
     ec2m: [],
@@ -246,7 +291,6 @@ export function mountBookRegisterModule(container, ctx = {}) {
         <div>Total Consumed: <span id="abrKpiCons">0</span></div>
       </div>
 
-      <!-- Receipt Batches Box -->
       <div id="abrBatchBox" class="subbox hidden">
         <div class="row" style="justify-content:space-between;margin-bottom:8px;">
           <strong>📦 Answer-Book Receipt Batches (Multi-Batch Supply)</strong>
@@ -272,7 +316,6 @@ export function mountBookRegisterModule(container, ctx = {}) {
         </div>
       </div>
 
-      <!-- TAB 1: CHIEF REGISTER -->
       <div id="abrTabChief" class="hidden">
         <div class="subbox">
           <div class="row" style="justify-content:space-between;margin-bottom:8px;">
@@ -302,7 +345,6 @@ export function mountBookRegisterModule(container, ctx = {}) {
         <div id="abrChiefSheet" class="abr-sheet"></div>
       </div>
 
-      <!-- TAB 2: CENTRE REGISTER -->
       <div id="abrTabCentre">
         <div class="subbox">
           <div class="row" style="justify-content:space-between;margin-bottom:8px;">
@@ -339,7 +381,6 @@ export function mountBookRegisterModule(container, ctx = {}) {
         <div id="abrCentreSheet" class="abr-sheet"></div>
       </div>
 
-      <!-- TAB 3: EC-2(m) STATEMENT -->
       <div id="abrTabEc2m" class="hidden">
         <div class="subbox">
           <div class="row" style="justify-content:space-between;margin-bottom:8px;">
@@ -499,7 +540,7 @@ export function mountBookRegisterModule(container, ctx = {}) {
             </tr>
           `;
         }).join("")
-      : `<tr><td colspan="11" style="color:#64748b;">No entries yet.</td></tr>`;
+      : `<tr><td colspan="12" style="color:#64748b;">No entries yet.</td></tr>`;
 
     el.innerHTML = `
       <div style="text-align:center;font-weight:700;margin-bottom:4px;">
@@ -567,42 +608,48 @@ export function mountBookRegisterModule(container, ctx = {}) {
 
   async function loadAll() {
     setErr("");
-    const [memoSnap, chfSnap, ctrSnap, ecSnap, batchSnap] = await Promise.all([
+    const [memoSnap, chfSnap, ctrSnap, ecSnap, batchSnap, booksSnap] = await Promise.all([
       get(ref(rtdb, paths.memo)).catch(() => null),
       get(ref(rtdb, paths.chief)).catch(() => null),
       get(ref(rtdb, paths.centre)).catch(() => null),
       get(ref(rtdb, paths.ec2m)).catch(() => null),
-      get(ref(rtdb, paths.batches)).catch(() => null)
+      get(ref(rtdb, paths.batches)).catch(() => null),
+      get(ref(rtdb, paths.answerBooks)).catch(() => null)
     ]);
 
-    const memoRaw = memoSnap?.exists() ? memoSnap.val() : {};
-    let shifts = computeMemoShiftTotals(memoRaw, userKey, false);
-    if (!shifts.length) shifts = computeMemoShiftTotals(memoRaw, userKey, true);
+    const memoRaw = memoSnap?.exists() ? memoSnap.val() : null;
+    let shifts = memoRaw ? computeMemoShiftTotals(memoRaw, userKey, true) : [];
+    let source = "memoStates";
+
+    if (!shifts.length && booksSnap?.exists()) {
+      shifts = buildFallbackShiftsFromAnswerBooks(booksSnap.val());
+      if (shifts.length) source = "answerBooks";
+    }
+
     cache.memoShifts = shifts;
+    cache.memoSource = source;
 
     cache.rawChief = chfSnap?.exists() ? chfSnap.val() : {};
     cache.rawCentre = ctrSnap?.exists() ? ctrSnap.val() : {};
     cache.rawEc2m = ecSnap?.exists() ? ecSnap.val() : {};
     cache.rawBatches = batchSnap?.exists() ? batchSnap.val() : {};
 
-    cache.chief = mapToEntries(cache.rawChief, userKey, false);
-    if (!cache.chief.length) cache.chief = mapToEntries(cache.rawChief, userKey, true);
-
-    cache.centre = mapToEntries(cache.rawCentre, userKey, false);
-    if (!cache.centre.length) cache.centre = mapToEntries(cache.rawCentre, userKey, true);
-
-    cache.ec2m = mapToEntries(cache.rawEc2m, userKey, false);
-    if (!cache.ec2m.length) cache.ec2m = mapToEntries(cache.rawEc2m, userKey, true);
-
-    cache.batches = mapToEntries(cache.rawBatches, userKey, false);
-    if (!cache.batches.length) cache.batches = mapToEntries(cache.rawBatches, userKey, true);
+    cache.chief = mapToEntries(cache.rawChief, userKey, true);
+    cache.centre = mapToEntries(cache.rawCentre, userKey, true);
+    cache.ec2m = mapToEntries(cache.rawEc2m, userKey, true);
+    cache.batches = mapToEntries(cache.rawBatches, userKey, true);
 
     updateMemoKpis();
     renderBatches();
     renderChief();
     renderCentre();
     renderEc2m();
-    setOk(`Loaded ${cache.memoShifts.length} memo shifts, ${cache.centre.length} centre rows, ${cache.batches.length} batches.`);
+
+    if (!cache.memoShifts.length) {
+      setErr("Memos mein koi saved attendance nahi mili.");
+    } else {
+      setOk(`Loaded ${cache.memoShifts.length} shifts from ${source}, ${cache.centre.length} centre rows, ${cache.batches.length} batches.`);
+    }
   }
 
   function pullSelectedMemoShiftIntoCentre() {
@@ -613,7 +660,7 @@ export function mountBookRegisterModule(container, ctx = {}) {
     container.querySelector("#ctrApp").value = match.appeared;
     container.querySelector("#ctrCons").value = match.consumed;
     container.querySelector("#ctrRetSer").value = match.extraRolls.length ? `Extra: ${match.extraRolls.join(", ")}` : "";
-    setOk(`Pulled from Memo: ${dt} ${sh} → Appeared ${match.appeared}, Consumed ${match.consumed}.`);
+    setOk(`Pulled from Memo: ${dt} ${sh} -> Appeared ${match.appeared}, Consumed ${match.consumed}.`);
   }
 
   function carryForwardOpening() {
@@ -647,7 +694,7 @@ export function mountBookRegisterModule(container, ctx = {}) {
   }
 
   async function autoSyncFromMemoAndBatches() {
-    if (!cache.memoShifts.length) return setErr("Memo_State_Store mein koi shift record nahi mila.");
+    if (!cache.memoShifts.length) return setErr("Memos mein koi saved attendance nahi mili.");
     setErr("");
     const recByShift = {};
     let totalRec = 0;
@@ -661,7 +708,7 @@ export function mountBookRegisterModule(container, ctx = {}) {
     let runningOpen = firstRow ? (Number(firstRow["Opening Stock"] ?? 0) || 0) : 0;
     const bookRegPayload = {};
     const answerBooksPayload = {};
-    let totalCons = 0, totalDmg = 0;
+    let totalCons = 0;
 
     cache.memoShifts.forEach((sm, idx) => {
       const label = `${sm.date} / ${sm.shift}`;
@@ -715,11 +762,11 @@ export function mountBookRegisterModule(container, ctx = {}) {
         Rec_36: totalRec,
         Cons_36: totalCons,
         Trans_36: 0,
-        Dmg_36: totalDmg,
-        Bal_36: (baseOpen + totalRec) - totalCons - totalDmg,
+        Dmg_36: 0,
+        Bal_36: (baseOpen + totalRec) - totalCons,
         Stock_40: 0, Rec_40: 0, Cons_40: 0, Trans_40: 0, Dmg_40: 0, Bal_40: 0,
         Stock_Sup: 0, Rec_Sup: 0, Cons_Sup: 0, Trans_Sup: 0, Dmg_Sup: 0, Bal_Sup: 0,
-        Remarks: `Auto-synced from Memo (${cache.memoShifts.length} shifts) & Batches (${cache.batches.length})`,
+        Remarks: `Auto-synced from ${cache.memoSource} (${cache.memoShifts.length} shifts) & Batches (${cache.batches.length})`,
         "Updated At": nowStamp()
       }
     };
@@ -731,7 +778,7 @@ export function mountBookRegisterModule(container, ctx = {}) {
     ]);
 
     await loadAll();
-    setOk(`Auto-Sync complete: ${cache.memoShifts.length} shifts synced from Memo (Total Consumed: ${totalCons}).`);
+    setOk(`Auto-Sync complete: ${cache.memoShifts.length} shifts synced (Total Consumed: ${totalCons}).`);
   }
 
   function printSheet(title, innerHtml, landscape = true) {
@@ -760,7 +807,6 @@ export function mountBookRegisterModule(container, ctx = {}) {
     window.XLSX.writeFile(wb, `Answer_Book_Register_${centreCode}.xlsx`);
   }
 
-  // Events
   container.querySelectorAll("[data-abr-tab]").forEach((btn) => btn.addEventListener("click", () => setActiveTab(btn.dataset.abrTab)));
   container.querySelector("#abrRefreshBtn").addEventListener("click", () => loadAll().catch((e) => setErr(e.message)));
   container.querySelector("#abrSyncMemoBtn").addEventListener("click", () => autoSyncFromMemoAndBatches().catch((e) => setErr(e.message)));
@@ -775,7 +821,6 @@ export function mountBookRegisterModule(container, ctx = {}) {
   container.querySelector("#ctrPrintBtn").addEventListener("click", () => printSheet("Centre Register", container.querySelector("#abrCentreSheet").innerHTML, true));
   container.querySelector("#ecPrintBtn").addEventListener("click", () => printSheet("Ec-2(m)", container.querySelector("#abrEc2mSheet").innerHTML, false));
 
-  // Batch CRUD
   container.querySelector("#batchSaveBtn").addEventListener("click", async () => {
     const dt = normDateISO(container.querySelector("#batchDate").value);
     const qty = Number(container.querySelector("#batchQty").value) || 0;
@@ -801,7 +846,6 @@ export function mountBookRegisterModule(container, ctx = {}) {
     container.querySelector("#batchModeBadge").textContent = "New Batch";
   });
 
-  // Chief CRUD
   container.querySelector("#chfSaveBtn").addEventListener("click", async () => {
     const editKey = container.querySelector("#chfEditKey").value;
     const key = editKey || nextKey(cache.rawChief, "chiefRegister");
@@ -830,7 +874,6 @@ export function mountBookRegisterModule(container, ctx = {}) {
     container.querySelector("#chfModeBadge").textContent = "New Entry";
   });
 
-  // Centre CRUD
   container.querySelector("#ctrSaveBtn").addEventListener("click", async () => {
     const dt = normDateISO(container.querySelector("#ctrDate").value);
     const sh = normShift(container.querySelector("#ctrShift").value);
@@ -874,7 +917,6 @@ export function mountBookRegisterModule(container, ctx = {}) {
     container.querySelector("#ctrModeBadge").textContent = "New Entry";
   });
 
-  // Ec-2(m) CRUD
   container.querySelector("#ecSaveBtn").addEventListener("click", async () => {
     const s36 = Number(container.querySelector("#ecS36").value) || 0;
     const r36 = Number(container.querySelector("#ecR36").value) || 0;
@@ -913,7 +955,6 @@ export function mountBookRegisterModule(container, ctx = {}) {
     container.querySelector("#ecModeBadge").textContent = "New Entry";
   });
 
-  // Table Edit/Delete delegation
   container.addEventListener("click", async (e) => {
     const t = e.target;
     if (t.dataset.batchEdit) {
