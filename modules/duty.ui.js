@@ -32,7 +32,7 @@ function normName(n) {
 
 function looseNameKey(n) {
   return normName(n)
-    .replace(/\b(dr|sh|shri|smt|ms|mrs|mr|prof| Er)\.?\s+/gi, "")
+    .replace(/\b(dr|sh|shri|smt|ms|mrs|mr|prof|er)\.?\s+/gi, "")
     .replace(/[^a-z0-9]+/g, " ")
     .trim();
 }
@@ -306,9 +306,15 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       .duty-table-wrap { max-height: 420px; overflow: auto; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; }
       .duty-table-wrap th { position: sticky; top: 0; background: #0f172a; color: #fff; z-index: 2; }
       .duty-chk { width: 17px; height: 17px; cursor: pointer; }
-      .duty-preview-box { border: 1.5px solid #000; background: #fff; color: #000; padding: 14px 18px; margin-top: 14px; font-family: Arial, sans-serif; }
-      .duty-preview-box table { width: 100%; border-collapse: collapse; font-size: 12.5px; text-align: center; }
-      .duty-preview-box th, .duty-preview-box td { border: 1.5px solid #000; padding: 5px 6px; }
+      .duty-preview-box { width: 210mm; max-width: 100%; margin: 14px auto 0 auto; border: 1.5px solid #000; background: #fff; color: #000; padding: 14px 18px; box-sizing: border-box; font-family: Arial, sans-serif; }
+      .duty-sheet-top { display: flex; justify-content: space-between; font-size: 12px; font-weight: 700; }
+      .duty-sheet-title { text-align: center; margin: 6px 0 2px 0; font-family: "Times New Roman", serif; font-size: 22px; font-weight: 700; }
+      .duty-sheet-sub { text-align: center; font-size: 14px; font-weight: 700; margin-bottom: 12px; }
+      .duty-sheet-meta { font-size: 15px; line-height: 1.85; margin-bottom: 14px; }
+      .duty-sheet-meta .duty-ul { display: inline-block; border-bottom: 1px dashed #000; font-weight: 700; text-align: center; padding: 0 6px; }
+      .duty-preview-box table { width: 100%; border-collapse: collapse; font-size: 13px; text-align: center; border: 2px solid #000; }
+      .duty-preview-box th, .duty-preview-box td { border: 1.5px solid #000; padding: 6px 8px; }
+      .duty-sign-row { display: flex; justify-content: space-between; margin-top: 72px; padding-top: 8px; font-size: 15px; font-weight: 700; }
     </style>
 
     <div class="subbox row" style="justify-content:space-between;">
@@ -497,26 +503,27 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
         const mergeTd = k === 0
           ? `<td ${group.length > 1 ? `rowspan="${group.length}"` : ""}><b>${esc(g.room || "On Duty")}</b></td><td ${group.length > 1 ? `rowspan="${group.length}"` : ""}><b>${cand}</b></td>`
           : "";
-        rowsHtml += `<tr style="height:36px;"><td><b>${sr++}</b></td><td style="text-align:left;"><b>${esc(g.name)}</b></td><td>${esc(g.effRole)}</td>${mergeTd}<td></td></tr>`;
+        rowsHtml += `<tr style="height:40px;"><td><b>${sr++}</b></td><td style="text-align:left;padding-left:8px;"><b>${esc(g.name)}</b></td><td>${esc(g.effRole)}</td>${mergeTd}<td></td></tr>`;
       });
     });
 
     return `
-      <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:700;">
+      <div class="duty-sheet-top">
         <span>Form No. Ec-2(3)</span><span>L-916-80,000-M.D.U. Press CTP</span>
       </div>
-      <h3 style="text-align:center;margin:4px 0;font-family:'Times New Roman',serif;">MAHARSHI DAYANAND UNIVERSITY, ROHTAK</h3>
-      <div style="text-align:center;font-size:13.5px;font-weight:700;margin-bottom:8px;">Daily Attendance Chart for the Supervisory Staff and Service Staff at</div>
-      <div style="font-size:14px;line-height:1.7;margin-bottom:10px;">
-        <div>Examination Centre No. <b>${esc(centre)}</b> &nbsp;&nbsp; College <b>${esc(college)}</b></div>
-        <div>Place <b>${esc(place)}</b> &nbsp;&nbsp; Date <b>${esc(dispDate)} (${esc(activeShift)})</b></div>
-        <div style="font-size:12px;">Please prepare three copies (one for AR/DR Conduct, one for Bill, one for Supdt record).</div>
+      <h3 class="duty-sheet-title">MAHARSHI DAYANAND UNIVERSITY, ROHTAK</h3>
+      <div class="duty-sheet-sub">Daily Attendance Chart for the Supervisory Staff and Service Staff at</div>
+      <div class="duty-sheet-meta">
+        <div>Examination Centre No. <span class="duty-ul" style="min-width:120px;">${esc(centre)}</span> &nbsp; College <span class="duty-ul" style="min-width:250px;">${esc(college)}</span></div>
+        <div>Place <span class="duty-ul" style="min-width:180px;">${esc(place)}</span></div>
+        <div style="font-size:12.5px;">Please prepare three copies (one for AR/DR Conduct, one for Bill, one for Supdt record).</div>
+        <div>Date <span class="duty-ul" style="min-width:190px;">${esc(dispDate)} (${esc(activeShift)})</span></div>
       </div>
       <table>
         <thead><tr><th>Serial No.</th><th>Name</th><th>Designation</th><th>Room</th><th>No. of Candidates</th><th>Signature</th></tr></thead>
-        <tbody>${rowsHtml || '<tr><td colspan="6">No staff marked on duty.</td></tr>'}</tbody>
+        <tbody>${rowsHtml || '<tr><td colspan="6" style="padding:14px;">No staff marked on duty.</td></tr>'}</tbody>
       </table>
-      <div style="display:flex;justify-content:space-between;margin-top:34px;font-weight:700;">
+      <div class="duty-sign-row">
         <span>Date : ...................................</span><span>Signature of the Center Supdt.</span>
       </div>
     `;
@@ -794,8 +801,16 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
   container.querySelector("#dutyPrintBtn").addEventListener("click", () => {
     const w = window.open("", "_blank");
     w.document.write(`<!DOCTYPE html><html><head><title>Form No. Ec-2(3)</title><style>
-      @page{size:A4 portrait;margin:6mm;}body{font-family:Arial,sans-serif;color:#000;margin:0;}
-      table{width:100%;border-collapse:collapse;font-size:12.5px;text-align:center;}th,td{border:1.5px solid #000;padding:5px 6px;}
+      @page{size:A4 portrait;margin:10mm 12mm;}
+      body{font-family:Arial,sans-serif;color:#000;margin:0;padding:0;background:#fff;}
+      .duty-sheet-top{display:flex;justify-content:space-between;font-size:12px;font-weight:700;}
+      .duty-sheet-title{text-align:center;margin:6px 0 2px 0;font-family:"Times New Roman",serif;font-size:22px;font-weight:700;}
+      .duty-sheet-sub{text-align:center;font-size:14px;font-weight:700;margin-bottom:12px;}
+      .duty-sheet-meta{font-size:15px;line-height:1.85;margin-bottom:14px;}
+      .duty-sheet-meta .duty-ul{display:inline-block;border-bottom:1px dashed #000;font-weight:700;text-align:center;padding:0 6px;}
+      table{width:100%;border-collapse:collapse;font-size:13px;text-align:center;border:2px solid #000;}
+      th,td{border:1.5px solid #000;padding:6px 8px;}
+      .duty-sign-row{display:flex;justify-content:space-between;margin-top:78px;padding-top:10px;font-size:15px;font-weight:700;}
     </style></head><body>${buildEc23Html()}<script>setTimeout(()=>window.print(),300)<\/script></body></html>`);
     w.document.close();
   });
