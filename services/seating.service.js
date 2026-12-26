@@ -1,223 +1,258 @@
+import { ref, get, set } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { rtdb } from "../config/firebase-config.js";
-import { ref, remove, set } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import {
   getMyCentreCode,
-  readCenterSection,
-  subscribeCenterSection
+  getMyUsername,
+  normDateISO,
+  normShift,
+  cleanCode,
+  makeFrameKey,
+  normUser
 } from "./center-db.service.js";
-import { getEffectiveRoomsForShift } from "./rooms.service.js";
-import { frameKey, normShift, normalizeQpid } from "./master-control.service.js";
+import { loadEffectiveRoomsForFrame } from "./rooms.service.js";
 
-function toList(obj = {}) {
-  return Object.entries(obj || {}).map(([id, data]) => ({
-    id,
-    ...(typeof data === "object" && data !== null ? data : { value: data })
-  }));
+export { normDateISO as normalizeDateISO };
+
+function userMatches(rowUser, targetUser) {
+  const r = normUser(rowUser);
+  const t = normUser(targetUser);
+  if (!t || !r || r === "undefined") return true;
+  return r === t;
 }
 
-export function normalizeDateISO(raw) {
-  if (raw === null || raw === undefined || raw === "") return "";
-  if (typeof raw === "number" && raw > 20000 && raw < 100000) {
-    const dt = new Date(Math.round((raw - 25569) * 86400 * 1000));
-    return dt.toISOString().slice(0, 10);
-  }
-  const s = String(raw).trim();
-  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
-  const m = s.slice(0, 10).match(/^(\d{2})[-\/](\d{2})[-\/](\d{4})$/);
-  if (m) return `${m[3]}-${m[2]}-${m[1]}`;
-  const parsed = new Date(s);
-  if (!Number.isNaN(parsed.getTime())) return parsed.toISOString().slice(0, 10);
-  return s.slice(0, 10);
+function parseStudentLookup(rawStudents, targetUser) {
+  const byRollCode = new Map();
+  const byCode = new Map();
+  const list = [];
+
+  const entries = Array.isArray(rawStudents)
+    ? rawStudents
+    : rawStudents && typeof rawStudents === "object"
+      ? Object.values(rawStudents)
+      : [];
+
+  entries.forEach((st) => {
+    if (!st || typeof st !== "object") return;
+    const sUser = st.username ?? st.Username ?? "";
+    if (!userMatches(sUser, targetUser)) return;
+
+    const roll = String(st.roll ?? st["Roll No"] ?? st.RollNo ?? st.rollNo ?? "").trim();
+    const code = cleanCode(st.code ?? st.paperCode ?? st["Paper Code"] ?? st.paper_code ?? "");
+    const name = String(st.name ?? st.studentName ?? st["Student Name"] ?? "").trim();
+    const course = String(st.course ?? st.Course ?? "").trim();
+    const sem = String(st.sem ?? st.semester ?? st.Semester ?? "").trim();
+    const subject = String(st.subject ?? st.subjectName ?? st["Subject Name"] ?? "").trim();
+    const type = String(st.type ?? st.Type ?? "Regular").trim();
+
+    if (!roll || !code) return;
+    const meta = { roll, name, course, sem, code, subject, type };
+    byRollCode.set(`${roll}_${code}`, meta);
+    if (!byCode.has(code)) byCode.set(code, meta);
+    list.push(meta);
+  });
+
+  return { byRollCode, byCode, list };
 }
 
-export function normCode(val) {
-  return normalizeQpid(val);
-}
+export async function loadExamDayStudents(dateStr, shiftStr, usernameFilter = "") {
+  const targetDate = normDateISO(dateStr);
+  const targetShift = normShift(shiftStr);
+  const targetUser = usernameFilter || getMyUsername();
+  const code = await getMyCentreCode();
 
-export function seatPairKey(roll, code) {
-  return `${String(roll ?? "").trim()}_${normCode(code)}`;
-}
-
-function mapFlatSeatingRow(row = {}) {
-  const roll = String(row.RollNumber ?? row["Roll No"] ?? row.roll ?? "").trim();
-  const code = normCode(row.PaperCode ?? row["Paper Code"] ?? row.code ?? "");
-  const room = String(row.RoomNo ?? row["Room No"] ?? row.room ?? "").trim();
-  const rowNo = Number(row.RowNo ?? row["Row No"] ?? row.row) || 1;
-  const benchNo = Number(row.BenchNo ?? row["Bench No"] ?? row.bench) || 1;
-  if (!roll || !room) return null;
-  return {
-    roll,
-    code,
-    course: String(row.Course ?? row.course ?? "").trim(),
-    sem: String(row.Semester ?? row.sem ?? "").trim(),
-    subject: String(row["Subject Name"] ?? row.subject ?? "").trim(),
-    room,
-    row: rowNo,
-    bench: benchNo
-  };
-}
-
-export async function loadExamDayStudents(date, shift) {
-  const isoDate = normalizeDateISO(date);
-  const shiftNorm = normShift(shift);
-  if (!isoDate) return { strength: {}, students: [] };
-
-  const [schedRaw, studentsRaw] = await Promise.all([
-    readCenterSection("examSchedule"),
-    readCenterSection("students")
+  const [schedSnap, studSnap] = await Promise.all([
+    get(ref(rtdb, `centers/${code}/schedule`)).catch(() => null),
+    get(ref(rtdb, `centers/${code}/students`)).catch(() => null)
   ]);
 
-  const activeCodes = [];
-  const codeMeta = {};
+  const rawSched = schedSnap?.exists() ? schedSnap.val() : {};
+  const rawStud = studSnap?.exists() ? studSnap.val() : {};
 
-  toList(schedRaw || {}).forEach((row) => {
-    const rDate = normalizeDateISO(row["Exam Date"] ?? row.Date ?? row.date ?? "");
-    const rShift = normShift(row.Shift ?? row.shift ?? "Morning");
-    const code = normCode(row["Paper Code"] ?? row.paperCode ?? row.code ?? "");
-    if (rDate === isoDate && rShift === shiftNorm && code) {
-      if (!activeCodes.includes(code)) activeCodes.push(code);
-      codeMeta[code] = {
-        course: String(row.Class ?? row.className ?? row.course ?? "").trim(),
-        subject: String(row.Subject ?? row.subject ?? "").trim()
-      };
+  const activeCodes = new Set();
+  const schedEntries = Array.isArray(rawSched)
+    ? rawSched
+    : rawSched && typeof rawSched === "object"
+      ? Object.values(rawSched)
+      : [];
+
+  schedEntries.forEach((item) => {
+    if (!item || typeof item !== "object") return;
+    const rUser = item.username ?? item.Username ?? "";
+    const sDate = normDateISO(item.date ?? item.Date ?? item["Exam Date"] ?? item.examDate ?? "");
+    const sShift = normShift(item.shift ?? item.Shift ?? "Morning");
+    const pCode = cleanCode(item.code ?? item.paperCode ?? item["Paper Code"] ?? "");
+
+    if (userMatches(rUser, targetUser) && sDate === targetDate && sShift === targetShift && pCode) {
+      activeCodes.add(pCode);
     }
   });
 
-  if (activeCodes.length === 0) return { strength: {}, students: [] };
+  const { byRollCode, byCode, list } = parseStudentLookup(rawStud, targetUser);
+
+  if (activeCodes.size === 0) {
+    return { strength: {}, students: [], byRollCode, byCode };
+  }
 
   const strength = {};
   activeCodes.forEach((c) => { strength[c] = 0; });
 
-  const studentLookup = {};
-  const activeStudents = [];
-
-  toList(studentsRaw || {}).forEach((row) => {
-    const roll = String(row["Roll No"] ?? row.rollNo ?? row.roll ?? "").trim();
-    const code = normCode(row["Paper Code"] ?? row.paperCode ?? row.code ?? "");
-    if (!roll || !activeCodes.includes(code)) return;
-
-    const course = String(row.Course ?? row.course ?? codeMeta[code]?.course ?? "").trim();
-    const sem = String(row.Semester ?? row.semester ?? row.sem ?? "").trim();
-    const subject = String(row["Subject Name"] ?? row.subjectName ?? row.subject ?? codeMeta[code]?.subject ?? "").trim();
-    const name = String(row["Student Name"] ?? row.studentName ?? row.name ?? "").trim();
-
-    strength[code] = (strength[code] || 0) + 1;
-    studentLookup[`${roll}_${code}`] = { course, sem, subject };
-    activeStudents.push({ roll, name, course, sem, code, subject });
-  });
-
-  activeStudents.sort((a, b) => a.code.localeCompare(b.code) || a.roll.localeCompare(b.roll));
-  return { strength, students: activeStudents, studentLookup };
-}
-
-export async function loadEffectiveRoomsForFrame(date, shift) {
-  const isoDate = normalizeDateISO(date);
-  const rooms = await getEffectiveRoomsForShift(isoDate, shift);
-  return rooms.map((r) => ({
-    name: r.roomName,
-    capacity: r.capacity || r.rows.reduce((a, b) => a + b, 0),
-    rows: Array.isArray(r.rows) && r.rows.length ? r.rows : [7, 7, 7, 7],
-    isOverride: Boolean(r.isOverride)
-  }));
-}
-
-export function subscribeSeatingFrame(date, shift, callback) {
-  const isoDate = normalizeDateISO(date);
-  const shiftNorm = normShift(shift);
-  const key = frameKey(isoDate, shiftNorm);
-
-  let frameData = null;
-  let rootData = null;
-
-  const emit = () => {
-    let records = [];
-    let roomCopiesMap = {};
-    let updatedAt = "";
-
-    if (frameData) {
-      records = Array.isArray(frameData.records)
-        ? frameData.records
-        : Object.values(frameData.records || {});
-      roomCopiesMap = frameData.roomCopiesMap || {};
-      updatedAt = frameData.updatedAt || "";
-    }
-
-    if (!records.length && rootData && typeof rootData === "object") {
-      const flat = [];
-      Object.values(rootData).forEach((entry) => {
-        if (!entry || typeof entry !== "object") return;
-        if (Array.isArray(entry.records)) return;
-        const rDate = normalizeDateISO(entry.Date ?? entry.date ?? "");
-        const rShift = normShift(entry.Shift ?? entry.shift ?? "Morning");
-        if (rDate === isoDate && rShift === shiftNorm) {
-          const mapped = mapFlatSeatingRow(entry);
-          if (mapped) flat.push(mapped);
-        }
-      });
-      if (flat.length) records = flat;
-    }
-
-    callback({ records, roomCopiesMap, updatedAt });
-  };
-
-  const unsubFrame = subscribeCenterSection(`seatingPlans/${key}`, (data) => {
-    frameData = data || null;
-    emit();
-  });
-
-  const unsubRoot = subscribeCenterSection("seatingPlans", (data) => {
-    rootData = data || null;
-    emit();
-  });
-
-  return () => {
-    unsubFrame?.();
-    unsubRoot?.();
-  };
-}
-
-export async function saveSeatingFrame(date, shift, records, roomCopiesMap = {}, username = "") {
-  const centreCode = await getMyCentreCode();
-  const isoDate = normalizeDateISO(date);
-  const shiftNorm = normShift(shift);
-  const key = frameKey(isoDate, shiftNorm);
+  const students = [];
   const seen = new Set();
-  const cleanRecords = [];
-
-  (records || []).forEach((rec) => {
-    const roll = String(rec.roll ?? "").trim();
-    const code = normCode(rec.code ?? "");
-    const room = String(rec.room ?? "").trim();
-    const row = Number(rec.row) || 1;
-    const bench = Number(rec.bench) || 1;
-    const uniq = `${room}_${row}_${bench}_${roll}`;
-    if (roll && !seen.has(uniq)) {
-      seen.add(uniq);
-      cleanRecords.push({
-        roll,
-        code,
-        course: String(rec.course ?? "").trim(),
-        sem: String(rec.sem ?? "").trim(),
-        subject: String(rec.subject ?? "").trim(),
-        room,
-        row,
-        bench
-      });
-    }
+  list.forEach((st) => {
+    if (!activeCodes.has(st.code)) return;
+    const key = `${st.roll}_${st.code}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    strength[st.code] = (strength[st.code] || 0) + 1;
+    students.push(st);
   });
 
-  await set(ref(rtdb, `centers/${centreCode}/seatingPlans/${key}`), {
-    username,
-    date: isoDate,
-    shift: shiftNorm,
+  students.sort((a, b) => a.code.localeCompare(b.code) || a.roll.localeCompare(b.roll));
+  return { strength, students, byRollCode, byCode };
+}
+
+export function normalizeSeatingRecord(rec, lookup = null) {
+  if (!rec || typeof rec !== "object") return null;
+  const roll = String(rec.roll ?? rec.RollNumber ?? rec.rollNo ?? "").trim();
+  const code = cleanCode(rec.code ?? rec.PaperCode ?? rec.paperCode ?? "");
+  const room = String(rec.room ?? rec.RoomNo ?? rec.roomName ?? "").trim();
+  if (!roll || !room) return null;
+
+  const meta =
+    lookup?.byRollCode?.get(`${roll}_${code}`) ||
+    lookup?.byCode?.get(code) ||
+    {};
+
+  return {
+    roll,
+    code,
+    room,
+    row: String(rec.row ?? rec.RowNo ?? 1).trim(),
+    bench: String(rec.bench ?? rec.BenchNo ?? 1).trim(),
+    course: String(rec.course ?? rec.Course ?? meta.course ?? "").trim(),
+    sem: String(rec.sem ?? rec.semester ?? rec.Semester ?? meta.sem ?? "").trim(),
+    subject: String(rec.subject ?? rec.Subject ?? meta.subject ?? "").trim()
+  };
+}
+
+export async function loadSavedSeatingState(dateStr, shiftStr, usernameFilter = "", lookup = null) {
+  const targetDate = normDateISO(dateStr);
+  const targetShift = normShift(shiftStr);
+  const targetUser = usernameFilter || getMyUsername();
+  const fk = makeFrameKey(targetDate, targetShift);
+  const code = await getMyCentreCode();
+
+  const [planSnap, legacySnap1, legacySnap2] = await Promise.all([
+    get(ref(rtdb, `centers/${code}/seatingPlans/${fk}`)).catch(() => null),
+    get(ref(rtdb, `centers/${code}/Seating_State_Store`)).catch(() => null),
+    get(ref(rtdb, `centers/${code}/seating_state_store`)).catch(() => null)
+  ]);
+
+  let roomCopiesMap = {};
+  const records = [];
+  const seen = new Set();
+
+  if (planSnap?.exists()) {
+    const val = planSnap.val();
+    if (val?.roomCopiesMap && typeof val.roomCopiesMap === "object") {
+      roomCopiesMap = { ...val.roomCopiesMap };
+    }
+    const rawRecs = Array.isArray(val?.records)
+      ? val.records
+      : val?.records && typeof val.records === "object"
+        ? Object.values(val.records)
+        : [];
+    rawRecs.forEach((r) => {
+      const norm = normalizeSeatingRecord(r, lookup);
+      if (!norm) return;
+      const key = `${norm.room}_${norm.row}_${norm.bench}_${norm.roll}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      records.push(norm);
+    });
+  }
+
+  if (records.length === 0) {
+    const legacyRaw = legacySnap1?.exists() ? legacySnap1.val() : (legacySnap2?.exists() ? legacySnap2.val() : null);
+    const allRows = [];
+    const userRows = [];
+
+    const walk = (node) => {
+      if (!node || typeof node !== "object") return;
+      if (Array.isArray(node)) return node.forEach(walk);
+      const hasSeat = (node.RollNumber ?? node.roll) !== undefined && (node.RoomNo ?? node.room) !== undefined;
+      if (hasSeat) {
+        const rDate = normDateISO(node.Date ?? node.date ?? "");
+        const rShift = normShift(node.Shift ?? node.shift ?? "Morning");
+        if (rDate === targetDate && rShift === targetShift) {
+          const norm = normalizeSeatingRecord(node, lookup);
+          if (norm) {
+            allRows.push(norm);
+            if (userMatches(node.Username ?? node.username ?? "", targetUser)) userRows.push(norm);
+          }
+        }
+        return;
+      }
+      Object.values(node).forEach(walk);
+    };
+
+    walk(legacyRaw);
+    const chosen = userRows.length ? userRows : allRows;
+    chosen.forEach((norm) => {
+      const key = `${norm.room}_${norm.row}_${norm.bench}_${norm.roll}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      records.push(norm);
+    });
+  }
+
+  return {
+    records,
+    roomCopiesMap,
+    source: records.length ? (planSnap?.exists() ? "seatingPlans" : "Seating_State_Store") : "None"
+  };
+}
+
+export async function saveSeatingPlanToRTDB({ date, shift, username, records, roomCopiesMap }) {
+  const targetDate = normDateISO(date);
+  const targetShift = normShift(shift);
+  const user = String(username || getMyUsername() || "Pawan").trim();
+  const fk = makeFrameKey(targetDate, targetShift);
+  const code = await getMyCentreCode();
+
+  const cleanRecords = (records || [])
+    .map((r) => normalizeSeatingRecord(r))
+    .filter(Boolean);
+
+  await set(ref(rtdb, `centers/${code}/seatingPlans/${fk}`), {
+    date: targetDate,
+    shift: targetShift,
+    username: user,
     records: cleanRecords,
     roomCopiesMap: roomCopiesMap || {},
     updatedAt: new Date().toISOString()
   });
+
+  // Mirror flat Seating_State_Store rows for this frame so legacy/Excel exports stay in sync
+  const legacyRows = {};
+  cleanRecords.forEach((r, idx) => {
+    const key = `${targetDate}_${targetShift.toLowerCase()}_${idx}`;
+    legacyRows[key] = {
+      Username: user,
+      Date: targetDate,
+      Shift: targetShift.toLowerCase(),
+      RollNumber: r.roll,
+      PaperCode: r.code,
+      RoomNo: r.room,
+      RowNo: r.row,
+      BenchNo: r.bench
+    };
+  });
+  await set(ref(rtdb, `centers/${code}/Seating_State_Store/${fk}`), legacyRows);
+
+  return { count: cleanRecords.length };
 }
 
-export async function clearSeatingFrame(date, shift) {
-  const centreCode = await getMyCentreCode();
-  const isoDate = normalizeDateISO(date);
-  await remove(ref(rtdb, `centers/${centreCode}/seatingPlans/${frameKey(isoDate, shift)}`));
+export async function getEffectiveRooms(dateStr, shiftStr, usernameFilter = "") {
+  return loadEffectiveRoomsForFrame(dateStr, shiftStr, usernameFilter);
 }
