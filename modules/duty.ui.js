@@ -3,14 +3,13 @@ import { rtdb } from "../config/firebase-config.js";
 import {
   getMyCentreCode,
   getMyUsername,
+  subscribeCenterSection,
   normDateISO,
   normShift,
   isTruthy,
   makeFrameKey,
   normUser
 } from "../services/center-db.service.js";
-import { subscribeRoomsMaster } from "../services/rooms.service.js";
-import { subscribeCenterSection } from "../services/center-db.service.js";
 import { loadExamDayStudents, loadSavedSeatingState } from "../services/seating.service.js";
 import { saveFrameModuleLock } from "../services/master-control.service.js";
 
@@ -23,79 +22,141 @@ function esc(v) {
 }
 
 function fmtDate(iso) {
-  const d = normDateISO(iso);
-  const p = d.split("-");
-  return p.length === 3 && p[0].length === 4 ? `${p[2]}-${p[1]}-${p[0]}` : d || "";
+  const p = String(iso || "").split("-");
+  return p.length === 3 && p[0].length === 4 ? `${p[2]}-${p[1]}-${p[0]}` : iso || "";
 }
 
-function isChiefOnly(r) {
-  const s = String(r || "").toLowerCase();
-  return s.includes("chief superintendent") || s.includes("supdt.-in-chief") || s.includes("supdt-in-chief");
-}
-function isCentreOnly(r) {
-  const s = String(r || "").toLowerCase();
-  return s.includes("center superintendent") || s.includes("centre superintendent") || s.includes("centre supdt");
-}
-function isCsAny(r) {
-  return isChiefOnly(r) || isCentreOnly(r);
-}
-function isDsRole(r) {
-  return String(r || "").toLowerCase().includes("deputy superintendent");
-}
-function isChiefClerk(r) {
-  return String(r || "").toLowerCase().includes("chief clerk");
-}
 function normRole(r) {
   const s = String(r || "").trim();
   if (!s || s === "Asstt.") return "Assistant";
   return s;
 }
-function isExamRoom(rm) {
-  const s = String(rm || "").trim().toLowerCase();
-  return Boolean(s) && !["on duty", "control room", "supervision", "office / gate"].includes(s);
+
+function isChiefOnly(r) {
+  const x = String(r || "").toLowerCase();
+  return x.includes("chief superintendent") || x.includes("supdt.-in-chief") || x.includes("supdt-in-chief");
 }
-function printPriority(role) {
+
+function isCentreOnly(r) {
+  const x = String(r || "").toLowerCase();
+  return x.includes("center superintendent") || x.includes("centre superintendent") || x.includes("centre supdt");
+}
+
+function isCsRole(r) {
+  return isChiefOnly(r) || isCentreOnly(r);
+}
+
+function isDsRole(r) {
+  return String(r || "").toLowerCase().includes("deputy superintendent");
+}
+
+function isChiefClerk(r) {
+  return String(r || "").toLowerCase().includes("chief clerk");
+}
+
+function isActualRoom(rm) {
+  const v = String(rm || "").trim().toLowerCase();
+  return Boolean(v) && v !== "on duty" && v !== "control room" && v !== "supervision" && v !== "office / gate";
+}
+
+function getPrintPriority(role) {
   const r = String(role || "").toLowerCase().trim();
   if (r.includes("deputy superintendent") || r.includes("dy. supdt")) return 1;
   if (r.includes("assistant") || r.includes("asstt")) return 2;
-  if (r === "clerk" || r.includes("clerk")) return 3;
+  if (r === "clerk" || r.includes("centre clerk") || r.includes("center clerk")) return 3;
   if (r.includes("daftari") || r.includes("daftri")) return 4;
-  if (r.includes("water")) return 5;
+  if (r.includes("waterman") || r.includes("water")) return 5;
   if (r.includes("sweeper")) return 6;
   if (r.includes("chowkidar")) return 7;
   return 8;
 }
 
-const ROLES_LIST = [
-  "Chief Superintendent",
-  "Center Superintendent",
-  "Deputy Superintendent",
-  "Assistant",
-  "Chief Clerk",
-  "Clerk",
-  "Daftari",
-  "Waterman",
-  "Sweeper",
-  "Chowkidar"
-];
+function extractDutyLock(raw, dateStr, shiftStr) {
+  if (!raw || typeof raw !== "object") return false;
+  const targetDate = normDateISO(dateStr);
+  const targetShift = normShift(shiftStr).toLowerCase();
+  const fk = `${targetDate}_${targetShift}`;
+
+  const entry = Object.entries(raw).find(([k]) => String(k).trim().toLowerCase() === fk)?.[1];
+  let frameLocked = null;
+  if (entry && typeof entry === "object") {
+    if (entry.duty && typeof entry.duty === "object") {
+      frameLocked = entry.duty.locked === true || isTruthy(entry.duty.locked);
+    } else if (entry.duty !== undefined) {
+      frameLocked = entry.duty === true || isTruthy(entry.duty);
+    }
+  }
+
+  const legacyLocked = Object.values(raw).some((item) => {
+    if (!item || typeof item !== "object") return false;
+    const mod = String(item.ModuleKey ?? item.moduleKey ?? "").trim().toLowerCase();
+    const dt = normDateISO(item.Date ?? item.date ?? "");
+    const sh = String(item.Shift ?? item.shift ?? "").trim().toLowerCase();
+    const flag = item.IsLocked ?? item.isLocked ?? item.locked;
+    return mod === "duty" && dt === targetDate && sh === targetShift && (flag === true || isTruthy(flag));
+  });
+
+  return Boolean(frameLocked === true || legacyLocked);
+}
+
+function parseDutyMapFromNode(node, targetDate, targetShift) {
+  const dutyMap = {};
+  if (!node || typeof node !== "object") return dutyMap;
+
+  if (node.assignments && typeof node.assignments === "object") {
+    Object.entries(node.assignments).forEach(([name, val]) => {
+      if (!name) return;
+      if (typeof val === "object" && val !== null) {
+        dutyMap[name.trim()] = {
+          room: String(val.room || "").trim(),
+          role: String(val.role || "").trim(),
+          baseDesig: String(val.baseDesig || "").trim()
+        };
+      } else {
+        dutyMap[name.trim()] = { room: String(val || "").trim(), role: "", baseDesig: "" };
+      }
+    });
+    return dutyMap;
+  }
+
+  const walk = (obj) => {
+    if (!obj || typeof obj !== "object") return;
+    if (Array.isArray(obj)) return obj.forEach(walk);
+    const name = obj.StaffName ?? obj.staffName ?? obj.name;
+    if (name) {
+      const rDate = normDateISO(obj.Date ?? obj.date ?? targetDate);
+      const rShift = normShift(obj.Shift ?? obj.shift ?? targetShift);
+      if (rDate === targetDate && rShift.toLowerCase() === targetShift.toLowerCase()) {
+        dutyMap[String(name).trim()] = {
+          room: String(obj.RoomAssigned ?? obj.room ?? "").trim(),
+          role: String(obj.EffectiveRole ?? obj.role ?? "").trim(),
+          baseDesig: String(obj.BaseDesignation ?? obj.baseDesig ?? "").trim()
+        };
+      }
+      return;
+    }
+    Object.values(obj).forEach(walk);
+  };
+  walk(node);
+  return dutyMap;
+}
 
 export function mountDutyBoard(container, { username, frame, onCounts }) {
   let activeDate = normDateISO(frame?.date) || new Date().toISOString().slice(0, 10);
   let activeShift = normShift(frame?.shift || "Morning");
   let isLocked = false;
+  let lastLocksRaw = null;
   let loadSeq = 0;
 
   let staffMaster = [];
   let roomsMaster = [];
   let seatingRecords = [];
   let shiftStrength = 0;
+  let hasSavedDuty = false;
 
   let checkedMap = {};
-  let roleMap = {};
   let roomMap = {};
-
-  const userKey = normUser(username || getMyUsername() || "default");
-  const placeKey = `mdu_exam_place_${userKey}`;
+  let roleMap = {};
 
   let unsubStaff = null;
   let unsubRooms = null;
@@ -103,20 +164,26 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
   let unsubFrame = null;
   let destroyed = false;
 
+  const userKey = normUser(username || getMyUsername() || "default");
+  const placeKey = `mdu_exam_place_${userKey}`;
+
   container.innerHTML = `
     <style>
-      .duty-box { display: flex; flex-direction: column; gap: 12px; }
-      .duty-cmd-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px; }
-      .duty-table-box { max-height: 440px; overflow: auto; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; }
-      .duty-strip { display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between; background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px 12px; font-size: 13px; font-weight: 700; }
-      .row-active { background: #f0fdf4; }
+      .duty-cmd-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; margin: 10px 0; }
+      .duty-table-wrap { max-height: 420px; overflow: auto; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; }
+      .duty-table-wrap th { position: sticky; top: 0; background: #0f172a; color: #fff; z-index: 2; }
+      .duty-chk { width: 17px; height: 17px; cursor: pointer; }
+      .duty-preview-box { border: 1.5px solid #000; background: #fff; color: #000; padding: 14px 18px; margin-top: 14px; font-family: Arial, sans-serif; }
+      .duty-preview-box table { width: 100%; border-collapse: collapse; font-size: 12.5px; text-align: center; }
+      .duty-preview-box th, .duty-preview-box td { border: 1.5px solid #000; padding: 5px 6px; }
     </style>
 
     <div class="subbox row" style="justify-content:space-between;">
       <div class="row">
-        <h3 style="margin:0;">4. Staff Duty Board (Form No. Ec-2(3))</h3>
+        <h3 style="margin:0;">4. Staff Duty Board (Ec-2(3))</h3>
         <span id="dutyFrameBadge" class="badge badge-base">${esc(fmtDate(activeDate))} (${esc(activeShift)})</span>
         <span id="dutyLockBadge" class="badge badge-base">Unlocked</span>
+        <span id="dutySaveBadge" class="badge badge-base">Not Saved</span>
       </div>
       <div class="row">
         <input id="dutyDateInput" type="date" value="${esc(activeDate)}" />
@@ -136,50 +203,36 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
 
     <div class="subbox row" style="justify-content:space-between;">
       <div>
-        <b id="dutyStrengthText">Shift Candidates: 0</b>
-        <span id="dutyRuleText" class="small" style="margin-left:10px;color:#0f766e;"></span>
+        <b id="dutyStrengthText">Shift Candidates: 0</b> &nbsp;|&nbsp;
+        <span id="dutyRuleText" class="small">Rule: ≤ 30 = DS as Assistant | ≥ 31 = Separate DS</span>
       </div>
-      <label class="small fw-bold">Place:
-        <input id="dutyPlaceInput" type="text" value="Sampla" style="width:140px;" />
-      </label>
+      <div class="row">
+        <label class="small fw-bold">Place:
+          <input id="dutyPlaceInput" style="width:140px;" />
+        </label>
+        <button type="button" id="dutyPrintBtn" class="secondary">Print Ec-2(3)</button>
+      </div>
     </div>
 
     <div class="duty-cmd-grid">
-      <div>
-        <label class="small fw-bold">1. Chief Supdt. / Supdt.-in-Chief:</label>
-        <select id="cmdChiefSel" style="width:100%;margin-top:4px;"></select>
+      <div class="subbox">
+        <label class="small fw-bold">1. Chief Supdt. / Supdt.-in-Chief</label>
+        <select id="dutyChiefSelect" style="width:100%;"></select>
       </div>
-      <div>
-        <label class="small fw-bold">2. Centre Superintendent:</label>
-        <select id="cmdCentreSel" style="width:100%;margin-top:4px;"></select>
+      <div class="subbox">
+        <label class="small fw-bold">2. Centre Superintendent</label>
+        <select id="dutyCentreSelect" style="width:100%;"></select>
       </div>
-      <div>
-        <label class="small fw-bold">3. Deputy Superintendent:</label>
-        <select id="cmdDsSel" style="width:100%;margin-top:4px;"></select>
+      <div class="subbox">
+        <label class="small fw-bold">3. Deputy Superintendent</label>
+        <select id="dutyDsSelect" style="width:100%;"></select>
       </div>
     </div>
 
-    <div class="duty-table-box">
-      <table>
-        <thead>
-          <tr>
-            <th style="width:70px;">On Shift?</th>
-            <th>Staff Name</th>
-            <th>Master Designation</th>
-            <th>Effective Duty Role</th>
-            <th>Assign Exam Room</th>
-            <th style="width:120px;">Allotted Candidates</th>
-          </tr>
-        </thead>
-        <tbody id="dutyTableBody"></tbody>
-      </table>
-    </div>
+    <div class="duty-table-wrap" id="dutyTableWrap"></div>
+    <div id="dutyRoleSummary" class="subbox row" style="justify-content:space-between;margin-top:8px;"></div>
 
-    <div id="dutySummaryStrip" class="duty-strip"></div>
-
-    <div class="row" style="justify-content:center;margin-top:6px;">
-      <button type="button" id="dutyPrintBtn">Print Official Form No. Ec-2(3) Chart</button>
-    </div>
+    <div class="duty-preview-box" id="dutyPreviewArea"></div>
   `;
 
   const setErr = (m) => { container.querySelector("#dutyErr").textContent = m || ""; if (m) container.querySelector("#dutyOk").textContent = ""; };
@@ -187,321 +240,361 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
 
   const dateEl = container.querySelector("#dutyDateInput");
   const shiftEl = container.querySelector("#dutyShiftInput");
-  const loadBtn = container.querySelector("#dutyLoadBtn");
   const placeEl = container.querySelector("#dutyPlaceInput");
+
+  try { placeEl.value = localStorage.getItem(placeKey) || "Sampla"; } catch (_) {}
+
+  function defaultRole(desig, strength) {
+    if (isDsRole(desig)) return strength >= 31 ? "Deputy Superintendent" : "Assistant";
+    return normRole(desig);
+  }
 
   function roomSeatCount(roomName) {
     if (!roomName || !seatingRecords.length) return 0;
-    const target = String(roomName).trim().toLowerCase();
-    const set = new Set();
+    const t = roomName.trim().toLowerCase();
+    const seen = new Set();
     seatingRecords.forEach((r) => {
-      if (String(r.room || "").trim().toLowerCase() === target) {
-        set.add(`${r.roll}_${r.code || ""}`);
-      }
+      if (String(r.room || "").trim().toLowerCase() === t) seen.add(`${r.roll}_${r.code || ""}`);
     });
-    return set.size;
+    return seen.size;
   }
 
-  function defaultRole(masterDesig) {
-    if (isDsRole(masterDesig)) return shiftStrength >= 31 ? "Deputy Superintendent" : "Assistant";
-    return normRole(masterDesig);
-  }
-
-  function updateRuleBanner() {
-    container.querySelector("#dutyStrengthText").textContent = `Shift Candidates: ${shiftStrength}`;
-    container.querySelector("#dutyRuleText").textContent = shiftStrength <= 30
-      ? "Rule: ≤ 30 Students → DS works as Assistant"
-      : "Rule: ≥ 31 Students → Separate DS + Assistants";
-  }
-
-  function syncCommandDropdowns() {
-    const opts = `<option value="">-- On Leave / None Assigned --</option>` +
-      staffMaster.map((s) => `<option value="${esc(s.name)}">${esc(s.name)} (${esc(s.designation)})</option>`).join("");
-    const chiefSel = container.querySelector("#cmdChiefSel");
-    const centreSel = container.querySelector("#cmdCentreSel");
-    const dsSel = container.querySelector("#cmdDsSel");
-    chiefSel.innerHTML = opts; centreSel.innerHTML = opts; dsSel.innerHTML = opts;
-
-    let cName = "", csName = "", dName = "";
-    staffMaster.forEach((s) => {
-      if (!checkedMap[s.name]) return;
-      const eff = roleMap[s.name] || "";
-      if (isChiefOnly(eff) && !cName) cName = s.name;
-      else if (isCentreOnly(eff) && !csName) csName = s.name;
-      else if (isDsRole(eff) && !dName) dName = s.name;
-    });
-    chiefSel.value = cName; centreSel.value = csName; dsSel.value = dName;
-    chiefSel.disabled = centreSel.disabled = dsSel.disabled = isLocked;
-  }
-
-  function onCommandChange(kind, selectedName) {
-    if (isLocked) return setErr("Duty module locked hai.");
-    staffMaster.forEach((s) => {
-      const cur = roleMap[s.name] || normRole(s.designation);
-      if (kind === "CHIEF") {
-        if (s.name === selectedName) { checkedMap[s.name] = true; roleMap[s.name] = "Chief Superintendent"; roomMap[s.name] = roomMap[s.name] || "Control Room"; }
-        else if (isChiefOnly(cur) && isChiefOnly(s.designation)) { checkedMap[s.name] = false; roomMap[s.name] = ""; }
-      } else if (kind === "CENTRE") {
-        if (s.name === selectedName) { checkedMap[s.name] = true; roleMap[s.name] = "Center Superintendent"; roomMap[s.name] = roomMap[s.name] || "Control Room"; }
-        else if (isCentreOnly(cur) && isCentreOnly(s.designation)) { checkedMap[s.name] = false; roomMap[s.name] = ""; }
-      } else if (kind === "DS") {
-        if (isCsAny(cur) && s.name !== selectedName) return;
-        if (s.name === selectedName) { checkedMap[s.name] = true; roleMap[s.name] = shiftStrength >= 31 ? "Deputy Superintendent" : "Assistant"; roomMap[s.name] = roomMap[s.name] || (shiftStrength >= 31 ? "Supervision" : ""); }
-        else if (isDsRole(s.designation)) { checkedMap[s.name] = false; roomMap[s.name] = ""; }
-      }
-    });
-    syncCommandDropdowns();
-    renderTable();
-  }
-
-  function renderSummaryStrip() {
-    let chief = 0, centre = 0, ds = 0, asstt = 0, cc = 0, other = 0;
-    staffMaster.forEach((s) => {
-      if (!checkedMap[s.name]) return;
-      const r = roleMap[s.name] || normRole(s.designation);
-      if (isChiefOnly(r)) chief++;
-      else if (isCentreOnly(r)) centre++;
-      else if (isDsRole(r)) ds++;
-      else if (isChiefClerk(r)) cc++;
-      else if (r === "Assistant") asstt++;
-      else other++;
-    });
-    container.querySelector("#dutySummaryStrip").innerHTML = `
-      <span>Chief Supdt: ${chief}</span><span>Centre Supdt: ${centre}</span><span>Deputy Supdt: ${ds}</span>
-      <span>Assistants: ${asstt}</span><span>Chief Clerk: ${cc}</span><span>Service Staff: ${other}</span>
-    `;
-  }
-
-  function renderTable() {
-    updateRuleBanner();
-    const tbody = container.querySelector("#dutyTableBody");
-    if (!staffMaster.length) {
-      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:#64748b;">No staff in Master Control.</td></tr>`;
-      renderSummaryStrip();
-      return;
-    }
-
-    const roomCounts = {};
-    staffMaster.forEach((s) => {
-      const rm = (roomMap[s.name] || "").trim();
-      if (checkedMap[s.name] && isExamRoom(rm)) roomCounts[rm] = (roomCounts[rm] || 0) + 1;
-    });
-
-    const roomOpts = `<option value="">Select Room / Duty Area</option>
-      <option value="Control Room">Control Room</option><option value="Supervision">Supervision</option><option value="Office / Gate">Office / Gate</option>` +
-      roomsMaster.map((r) => {
-        const cnt = roomSeatCount(r.roomName);
-        return `<option value="${esc(r.roomName)}">${esc(r.roomName)}${cnt ? ` (${cnt} Cand.)` : ""}</option>`;
-      }).join("");
-
-    tbody.innerHTML = staffMaster.map((s, idx) => {
-      const active = Boolean(checkedMap[s.name]);
-      const eff = roleMap[s.name] || defaultRole(s.designation);
-      const rm = (roomMap[s.name] || "").trim();
-      const cnt = active && isExamRoom(rm) ? roomSeatCount(rm) : 0;
-      const merged = active && isExamRoom(rm) && (roomCounts[rm] || 1) > 1;
-      const roleOpts = ROLES_LIST.map((r) => `<option value="${esc(r)}" ${r === eff ? "selected" : ""}>${esc(r)}</option>`).join("");
-
-      return `
-        <tr class="${active ? "row-active" : ""}">
-          <td style="text-align:center;"><input type="checkbox" class="d-chk" data-i="${idx}" ${active ? "checked" : ""} ${isLocked ? "disabled" : ""} /></td>
-          <td><b>${esc(s.name)}</b> ${active && normRole(s.designation) !== eff ? '<span class="badge badge-ov">Acting</span>' : ""}</td>
-          <td class="small">${esc(s.designation)}</td>
-          <td><select class="d-role" data-i="${idx}" ${(!active || isLocked) ? "disabled" : ""}>${roleOpts}</select></td>
-          <td><select class="d-room" data-i="${idx}" ${(!active || isLocked) ? "disabled" : ""}>${roomOpts}</select></td>
-          <td style="text-align:center;">${active && isExamRoom(rm) ? `<span class="badge badge-base">${cnt}</span>${merged ? `<div class="small">Merged (${roomCounts[rm]})</div>` : ""}` : "-"}</td>
-        </tr>
-      `;
-    }).join("");
-
-    tbody.querySelectorAll(".d-room").forEach((sel) => {
-      const s = staffMaster[Number(sel.dataset.i)];
-      if (s && roomMap[s.name]) sel.value = roomMap[s.name];
-    });
-
-    tbody.querySelectorAll(".d-chk").forEach((el) => el.addEventListener("change", () => {
-      if (isLocked) return;
-      const s = staffMaster[Number(el.dataset.i)];
-      checkedMap[s.name] = el.checked;
-      if (!el.checked) roomMap[s.name] = "";
-      syncCommandDropdowns(); renderTable();
-    }));
-    tbody.querySelectorAll(".d-role").forEach((el) => el.addEventListener("change", () => {
-      if (isLocked) return;
-      const s = staffMaster[Number(el.dataset.i)];
-      roleMap[s.name] = el.value;
-      syncCommandDropdowns(); renderTable();
-    }));
-    tbody.querySelectorAll(".d-room").forEach((el) => el.addEventListener("change", () => {
-      if (isLocked) return;
-      const s = staffMaster[Number(el.dataset.i)];
-      roomMap[s.name] = el.value;
-      renderTable();
-    }));
-
-    renderSummaryStrip();
-  }
-
-  async function saveDutyRoster() {
-    if (isLocked) return setErr("Duty module locked hai.");
-    const code = await getMyCentreCode();
-    const fk = makeFrameKey(activeDate, activeShift);
-    const assignments = {};
-    staffMaster.forEach((s) => {
-      if (!checkedMap[s.name]) return;
-      assignments[s.name] = {
-        room: roomMap[s.name] || "On Duty",
-        role: roleMap[s.name] || defaultRole(s.designation),
-        baseDesig: s.designation
-      };
-    });
-    await set(ref(rtdb, `centers/${code}/duty/${fk}`), {
-      username: username || getMyUsername(),
-      date: activeDate,
-      shift: activeShift,
-      shiftStrength,
-      assignments,
-      updatedAt: new Date().toISOString()
-    });
-    setOk(`Duty roster saved (${Object.keys(assignments).length} staff).`);
-  }
-
-  function applyLock() {
+  function applyLockBadge() {
     const b = container.querySelector("#dutyLockBadge");
     b.className = isLocked ? "badge badge-ov" : "badge badge-base";
     b.textContent = isLocked ? "Locked" : "Unlocked";
     container.querySelector("#dutyLockBtn").textContent = isLocked ? "Unlock Module" : "Lock Module";
     container.querySelector("#dutySaveBtn").disabled = isLocked;
-    syncCommandDropdowns();
-    renderTable();
+    ["#dutyChiefSelect", "#dutyCentreSelect", "#dutyDsSelect"].forEach((s) => {
+      container.querySelector(s).disabled = isLocked;
+    });
+    const sb = container.querySelector("#dutySaveBadge");
+    sb.textContent = hasSavedDuty ? (isLocked ? "Saved & Locked" : "Saved in RTDB") : "Not Saved";
+    sb.className = hasSavedDuty ? "badge badge-base" : "badge badge-ov";
   }
 
-  async function bindFrame() {
+  function syncCommandDropdowns() {
+    const opts = `<option value="">-- On Leave / None Assigned --</option>` +
+      staffMaster.map((s) => `<option value="${esc(s.name)}">${esc(s.name)} (${esc(s.designation)})</option>`).join("");
+
+    const cSel = container.querySelector("#dutyChiefSelect");
+    const mSel = container.querySelector("#dutyCentreSelect");
+    const dSel = container.querySelector("#dutyDsSelect");
+    cSel.innerHTML = opts; mSel.innerHTML = opts; dSel.innerHTML = opts;
+
+    let chief = "", centre = "", ds = "";
+    staffMaster.forEach((s) => {
+      if (!checkedMap[s.name]) return;
+      const r = roleMap[s.name] || "";
+      if (isChiefOnly(r) && !chief) chief = s.name;
+      else if (isCentreOnly(r) && !centre) centre = s.name;
+      else if (isDsRole(r) && !ds) ds = s.name;
+    });
+    cSel.value = chief; mSel.value = centre; dSel.value = ds;
+  }
+
+  function applyCommandChoice(type, name) {
+    if (isLocked) return setErr("Duty module locked hai.");
+    staffMaster.forEach((s) => {
+      const cur = roleMap[s.name] || normRole(s.designation);
+      if (type === "CHIEF") {
+        if (s.name === name) { checkedMap[s.name] = true; roleMap[s.name] = "Chief Superintendent"; roomMap[s.name] = roomMap[s.name] || "Control Room"; }
+        else if (isChiefOnly(cur) && isChiefOnly(s.designation)) { checkedMap[s.name] = false; roomMap[s.name] = ""; }
+      } else if (type === "CENTRE") {
+        if (s.name === name) { checkedMap[s.name] = true; roleMap[s.name] = "Center Superintendent"; roomMap[s.name] = roomMap[s.name] || "Control Room"; }
+        else if (isCentreOnly(cur) && isCentreOnly(s.designation)) { checkedMap[s.name] = false; roomMap[s.name] = ""; }
+      } else if (type === "DS") {
+        if (s.name === name) { checkedMap[s.name] = true; roleMap[s.name] = shiftStrength >= 31 ? "Deputy Superintendent" : "Assistant"; roomMap[s.name] = roomMap[s.name] || (shiftStrength >= 31 ? "Supervision" : ""); }
+        else if (isDsRole(cur) && isDsRole(s.designation)) { checkedMap[s.name] = false; roomMap[s.name] = ""; }
+      }
+    });
+    renderAll();
+  }
+
+  const ROLES = ["Chief Superintendent", "Center Superintendent", "Deputy Superintendent", "Assistant", "Chief Clerk", "Clerk", "Daftari", "Waterman", "Sweeper", "Chowkidar"];
+
+  function buildEc23Html() {
+    const prof = window.mduPortal?.getProfile?.() || {};
+    const college = (prof.collegeName || "GOVT. COLLEGE SAMPLA").toUpperCase();
+    const centre = prof.centreCode || "819";
+    const place = (placeEl.value || "Sampla").trim();
+    const dispDate = fmtDate(activeDate);
+
+    const entries = staffMaster
+      .filter((s) => checkedMap[s.name] && !isCsRole(roleMap[s.name] || s.designation) && !isChiefClerk(roleMap[s.name] || s.designation))
+      .map((s, idx) => {
+        const effRole = roleMap[s.name] || defaultRole(s.designation, shiftStrength);
+        return { name: s.name, effRole, room: (roomMap[s.name] || "").trim(), pri: getPrintPriority(effRole), idx };
+      })
+      .sort((a, b) => a.pri - b.pri || a.idx - b.idx);
+
+    const roomCounts = {};
+    entries.forEach((e) => { if (isActualRoom(e.room)) roomCounts[e.room.toLowerCase()] = (roomCounts[e.room.toLowerCase()] || 0) + 1; });
+
+    let rowsHtml = "";
+    const done = new Set();
+    let sr = 1;
+    entries.forEach((e, i) => {
+      if (done.has(i)) return;
+      const group = [e];
+      done.add(i);
+      if (isActualRoom(e.room)) {
+        for (let j = i + 1; j < entries.length; j++) {
+          if (!done.has(j) && entries[j].room.toLowerCase() === e.room.toLowerCase()) {
+            done.add(j);
+            group.push(entries[j]);
+          }
+        }
+      }
+      const cand = isActualRoom(e.room) ? (roomSeatCount(e.room) || "") : "";
+      group.forEach((g, k) => {
+        const mergeTd = k === 0
+          ? `<td ${group.length > 1 ? `rowspan="${group.length}"` : ""}><b>${esc(g.room || "On Duty")}</b></td><td ${group.length > 1 ? `rowspan="${group.length}"` : ""}><b>${cand}</b></td>`
+          : "";
+        rowsHtml += `<tr style="height:36px;"><td><b>${sr++}</b></td><td style="text-align:left;"><b>${esc(g.name)}</b></td><td>${esc(g.effRole)}</td>${mergeTd}<td></td></tr>`;
+      });
+    });
+
+    return `
+      <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:700;">
+        <span>Form No. Ec-2(3)</span><span>L-916-80,000-M.D.U. Press CTP</span>
+      </div>
+      <h3 style="text-align:center;margin:4px 0;font-family:'Times New Roman',serif;">MAHARSHI DAYANAND UNIVERSITY, ROHTAK</h3>
+      <div style="text-align:center;font-size:13.5px;font-weight:700;margin-bottom:8px;">Daily Attendance Chart for the Supervisory Staff and Service Staff at</div>
+      <div style="font-size:14px;line-height:1.7;margin-bottom:10px;">
+        <div>Examination Centre No. <b>${esc(centre)}</b> &nbsp;&nbsp; College <b>${esc(college)}</b></div>
+        <div>Place <b>${esc(place)}</b> &nbsp;&nbsp; Date <b>${esc(dispDate)} (${esc(activeShift)})</b></div>
+        <div style="font-size:12px;">Please prepare three copies (one for AR/DR Conduct, one for Bill, one for Supdt record).</div>
+      </div>
+      <table>
+        <thead><tr><th>Serial No.</th><th>Name</th><th>Designation</th><th>Room</th><th>No. of Candidates</th><th>Signature</th></tr></thead>
+        <tbody>${rowsHtml || '<tr><td colspan="6">No staff marked on duty.</td></tr>'}</tbody>
+      </table>
+      <div style="display:flex;justify-content:space-between;margin-top:34px;font-weight:700;">
+        <span>Date : ...................................</span><span>Signature of the Center Supdt.</span>
+      </div>
+    `;
+  }
+
+  function renderAll() {
+    applyLockBadge();
+    syncCommandDropdowns();
+    container.querySelector("#dutyStrengthText").textContent = `Shift Candidates: ${shiftStrength}`;
+    container.querySelector("#dutyRuleText").textContent = shiftStrength <= 30
+      ? "Rule: ≤ 30 Students = DS works as Assistant"
+      : "Rule: ≥ 31 Students = Separate DS + Assistants";
+
+    const roomOpts = `<option value="">Select Room / Duty Area</option>` +
+      ["Control Room", "Supervision", "Office / Gate"].map((x) => `<option value="${x}">${x}</option>`).join("") +
+      roomsMaster.map((r) => `<option value="${esc(r.roomName)}">${esc(r.roomName)} (${roomSeatCount(r.roomName)} Cand.)</option>`).join("");
+
+    const wrap = container.querySelector("#dutyTableWrap");
+    if (!staffMaster.length) {
+      wrap.innerHTML = `<div style="padding:14px;color:#64748b;">No staff in Staff Master.</div>`;
+    } else {
+      wrap.innerHTML = `
+        <table>
+          <thead><tr><th>On Shift?</th><th>Staff Name</th><th>Master Designation</th><th>Effective Duty Role</th><th>Assign Exam Room</th><th>Allotted</th></tr></thead>
+          <tbody>
+            ${staffMaster.map((s, idx) => {
+              const active = Boolean(checkedMap[s.name]);
+              const eff = roleMap[s.name] || defaultRole(s.designation, shiftStrength);
+              const rm = (roomMap[s.name] || "").trim();
+              const cnt = active && isActualRoom(rm) ? roomSeatCount(rm) : 0;
+              return `
+                <tr class="${active ? "memo-row-stray" : ""}">
+                  <td style="text-align:center;"><input type="checkbox" class="duty-chk dt-act" data-i="${idx}" ${active ? "checked" : ""} ${isLocked ? "disabled" : ""} /></td>
+                  <td style="text-align:left;"><b>${esc(s.name)}</b></td>
+                  <td>${esc(s.designation)}</td>
+                  <td><select class="dt-role" data-i="${idx}" ${!active || isLocked ? "disabled" : ""}>${ROLES.map((r) => `<option value="${r}" ${eff === r ? "selected" : ""}>${r}</option>`).join("")}</select></td>
+                  <td><select class="dt-room" data-i="${idx}" data-val="${esc(rm)}" ${!active || isLocked ? "disabled" : ""}>${roomOpts}</select></td>
+                  <td>${active && isActualRoom(rm) ? `<b>${cnt}</b>` : "-"}</td>
+                </tr>
+              `;
+            }).join("")}
+          </tbody>
+        </table>
+      `;
+      wrap.querySelectorAll(".dt-room").forEach((sel) => { if (sel.dataset.val) sel.value = sel.dataset.val; });
+      wrap.querySelectorAll(".dt-act").forEach((c) => c.addEventListener("change", () => {
+        const s = staffMaster[Number(c.dataset.i)];
+        checkedMap[s.name] = c.checked;
+        if (!c.checked) roomMap[s.name] = "";
+        renderAll();
+      }));
+      wrap.querySelectorAll(".dt-role").forEach((sel) => sel.addEventListener("change", () => {
+        roleMap[staffMaster[Number(sel.dataset.i)].name] = sel.value;
+        renderAll();
+      }));
+      wrap.querySelectorAll(".dt-room").forEach((sel) => sel.addEventListener("change", () => {
+        roomMap[staffMaster[Number(sel.dataset.i)].name] = sel.value;
+        renderAll();
+      }));
+    }
+
+    let chief = 0, centre = 0, ds = 0, asstt = 0, cc = 0, other = 0;
+    staffMaster.forEach((s) => {
+      if (!checkedMap[s.name]) return;
+      const r = roleMap[s.name] || defaultRole(s.designation, shiftStrength);
+      if (isChiefOnly(r)) chief++; else if (isCentreOnly(r)) centre++; else if (isDsRole(r)) ds++;
+      else if (isChiefClerk(r)) cc++; else if (r === "Assistant") asstt++; else other++;
+    });
+    container.querySelector("#dutyRoleSummary").innerHTML = `
+      <span>Chief: <b>${chief}</b></span><span>Centre: <b>${centre}</b></span><span>DS: <b>${ds}</b></span>
+      <span>Assistants: <b>${asstt}</b></span><span>Chief Clerk: <b>${cc}</b></span><span>Service: <b>${other}</b></span>
+    `;
+    container.querySelector("#dutyPreviewArea").innerHTML = buildEc23Html();
+  }
+
+  async function loadSavedDutyForFrame(code, dateStr, shiftStr) {
+    const fk = makeFrameKey(dateStr, shiftStr);
+    const [planSnap, flatSnap, legacySnap] = await Promise.all([
+      get(ref(rtdb, `centers/${code}/dutyPlans/${fk}`)).catch(() => null),
+      get(ref(rtdb, `centers/${code}/dutyPlans`)).catch(() => null),
+      get(ref(rtdb, `centers/${code}/Duty_State_Store`)).catch(() => null)
+    ]);
+    let map = planSnap?.exists() ? parseDutyMapFromNode(planSnap.val(), dateStr, shiftStr) : {};
+    if (!Object.keys(map).length && flatSnap?.exists()) map = parseDutyMapFromNode(flatSnap.val(), dateStr, shiftStr);
+    if (!Object.keys(map).length && legacySnap?.exists()) map = parseDutyMapFromNode(legacySnap.val(), dateStr, shiftStr);
+    return map;
+  }
+
+  async function syncLocks() {
+    if (lastLocksRaw) { isLocked = extractDutyLock(lastLocksRaw, activeDate, activeShift); applyLockBadge(); }
+    try {
+      const code = await getMyCentreCode();
+      const snap = await get(ref(rtdb, `centers/${code}/locks`));
+      if (destroyed) return;
+      lastLocksRaw = snap.exists() ? snap.val() : null;
+      isLocked = extractDutyLock(lastLocksRaw, activeDate, activeShift);
+      renderAll();
+    } catch (_) {}
+  }
+
+  async function loadFrameData() {
     const seq = ++loadSeq;
-    dateEl.value = activeDate;
-    shiftEl.value = activeShift;
+    dateEl.value = activeDate; shiftEl.value = activeShift;
     container.querySelector("#dutyFrameBadge").textContent = `${fmtDate(activeDate)} (${activeShift})`;
-    loadBtn.disabled = true; loadBtn.textContent = "Loading...";
+    setErr("");
 
     try {
       const code = await getMyCentreCode();
-      const fk = makeFrameKey(activeDate, activeShift);
-      const [dayData, savedSeat, dutySnap] = await Promise.all([
+      const [dayData, savedDuty] = await Promise.all([
         loadExamDayStudents(activeDate, activeShift, username),
-        loadSavedSeatingState(activeDate, activeShift, username),
-        get(ref(rtdb, `centers/${code}/duty/${fk}`)).catch(() => null)
+        loadSavedDutyForFrame(code, activeDate, activeShift)
       ]);
       if (destroyed || seq !== loadSeq) return;
 
       shiftStrength = (dayData.students || []).length;
-      seatingRecords = savedSeat.records || [];
       onCounts?.({ students: shiftStrength });
+      const savedSeat = await loadSavedSeatingState(activeDate, activeShift, username, { byRollCode: dayData.byRollCode, byCode: dayData.byCode });
+      if (destroyed || seq !== loadSeq) return;
+      seatingRecords = savedSeat.records || [];
 
-      const savedDuty = dutySnap?.exists() ? dutySnap.val()?.assignments || {} : {};
-      const hasSaved = Object.keys(savedDuty).length > 0;
-
-      checkedMap = {}; roleMap = {}; roomMap = {};
-      let cDone = false, csDone = false, dDone = false;
+      hasSavedDuty = Object.keys(savedDuty).length > 0;
+      checkedMap = {}; roomMap = {}; roleMap = {};
       staffMaster.forEach((s) => {
-        if (hasSaved && savedDuty[s.name]) {
+        const hit = savedDuty[s.name];
+        if (hit) {
           checkedMap[s.name] = true;
-          roomMap[s.name] = savedDuty[s.name].room || "";
-          roleMap[s.name] = savedDuty[s.name].role || defaultRole(s.designation);
-        } else if (!hasSaved) {
-          roleMap[s.name] = defaultRole(s.designation);
-          if (isChiefOnly(s.designation) && !cDone) { cDone = true; checkedMap[s.name] = true; roomMap[s.name] = "Control Room"; }
-          else if (isCentreOnly(s.designation) && !csDone) { csDone = true; checkedMap[s.name] = true; roomMap[s.name] = "Control Room"; }
-          else if (isDsRole(s.designation) && !dDone) { dDone = true; checkedMap[s.name] = true; roomMap[s.name] = shiftStrength >= 31 ? "Supervision" : ""; }
+          roomMap[s.name] = hit.room || "";
+          roleMap[s.name] = hit.role || defaultRole(s.designation, shiftStrength);
+        } else {
+          checkedMap[s.name] = false;
+          roomMap[s.name] = "";
+          roleMap[s.name] = defaultRole(s.designation, shiftStrength);
         }
       });
 
-      syncCommandDropdowns();
-      renderTable();
-    } finally {
-      if (!destroyed && seq === loadSeq) { loadBtn.disabled = false; loadBtn.textContent = "Load Data"; }
+      await syncLocks();
+      renderAll();
+    } catch (e) {
+      if (!destroyed && seq === loadSeq) setErr(e.message || "Load failed.");
     }
   }
 
-  function printEc23() {
-    const prof = window.mduPortal?.getProfile?.() || {};
-    const college = prof.collegeName || "GOVT. COLLEGE SAMPLA";
-    const centre = prof.centreCode || "819";
-    const place = (placeEl.value || "Sampla").trim();
+  container.querySelector("#dutyLoadBtn").addEventListener("click", () => {
+    activeDate = normDateISO(dateEl.value) || activeDate;
+    activeShift = normShift(shiftEl.value || activeShift);
+    loadFrameData();
+  });
 
-    const entries = staffMaster
-      .filter((s) => checkedMap[s.name] && !isCsAny(roleMap[s.name]) && !isChiefClerk(roleMap[s.name]))
-      .map((s, i) => ({ name: s.name, role: roleMap[s.name] || normRole(s.designation), room: (roomMap[s.name] || "").trim(), pr: printPriority(roleMap[s.name]), i }))
-      .sort((a, b) => a.pr - b.pr || a.i - b.i);
-
-    if (!entries.length) return setErr("Print ke liye koi eligible staff active nahi hai.");
-
-    let rowsHtml = "";
-    let i = 0;
-    while (i < entries.length) {
-      const cur = entries[i];
-      let span = 1;
-      if (isExamRoom(cur.room)) {
-        while (i + span < entries.length && entries[i + span].room.toLowerCase() === cur.room.toLowerCase()) span++;
-      }
-      const cnt = isExamRoom(cur.room) ? roomSeatCount(cur.room) : 0;
-      for (let k = 0; k < span; k++) {
-        const r = entries[i + k];
-        rowsHtml += `<tr>
-          <td>${i + k + 1}</td><td style="text-align:left;"><b>${esc(r.name)}</b></td><td>${esc(r.role)}</td>
-          ${k === 0 ? `<td rowspan="${span}"><b>${esc(r.room)}</b></td><td rowspan="${span}"><b>${isExamRoom(cur.room) && cnt ? cnt : ""}</b></td>` : ""}
-          <td></td>
-        </tr>`;
-      }
-      i += span;
-    }
-
-    const w = window.open("", "_blank");
-    w.document.write(`<!DOCTYPE html><html><head><title>Form No. Ec-2(3)</title><style>@page{size:A4 portrait;margin:8mm;}body{font-family:Arial,sans-serif;color:#000;}table{width:100%;border-collapse:collapse;font-size:12px;text-align:center;}th,td{border:1.5px solid #000;padding:5px;}</style></head><body>
-      <div style="display:flex;justify-content:space-between;font-size:11px;font-weight:700;"><span>Form No. Ec-2(3)</span><span>M.D.U. Rohtak</span></div>
-      <h3 style="text-align:center;margin:4px 0;">MAHARSHI DAYANAND UNIVERSITY, ROHTAK</h3>
-      <div style="font-size:13px;margin:8px 0;"><b>Centre:</b> ${esc(centre)} | <b>College:</b> ${esc(college)} | <b>Place:</b> ${esc(place)} | <b>Date:</b> ${esc(fmtDate(activeDate))} (${esc(activeShift)})</div>
-      <table><thead><tr><th>Sr.</th><th>Name</th><th>Designation</th><th>Room</th><th>No. of Candidates</th><th>Signature</th></tr></thead><tbody>${rowsHtml}</tbody></table>
-      <div style="display:flex;justify-content:space-between;margin-top:36px;font-weight:700;"><span>Date: ____________</span><span>Signature of Centre Supdt.</span></div>
-      <script>setTimeout(()=>window.print(),300)<\/script></body></html>`);
-    w.document.close();
-  }
-
-  try { placeEl.value = localStorage.getItem(placeKey) || "Sampla"; } catch (_) {}
-  placeEl.addEventListener("input", () => { try { localStorage.setItem(placeKey, (placeEl.value || "Sampla").trim()); } catch (_) {} });
-
-  loadBtn.addEventListener("click", () => { activeDate = normDateISO(dateEl.value) || activeDate; activeShift = normShift(shiftEl.value || activeShift); bindFrame(); });
   container.querySelector("#dutySyncRoomsBtn").addEventListener("click", async () => {
-    const savedSeat = await loadSavedSeatingState(activeDate, activeShift, username);
+    const dayData = await loadExamDayStudents(activeDate, activeShift, username);
+    const savedSeat = await loadSavedSeatingState(activeDate, activeShift, username, { byRollCode: dayData.byRollCode, byCode: dayData.byCode });
     seatingRecords = savedSeat.records || [];
-    renderTable();
+    renderAll();
     setOk(`Room strength synced (${seatingRecords.length} seats).`);
   });
-  container.querySelector("#dutySaveBtn").addEventListener("click", saveDutyRoster);
-  container.querySelector("#dutyLockBtn").addEventListener("click", async () => { await saveFrameModuleLock(activeDate, activeShift, "duty", !isLocked, username); });
-  container.querySelector("#dutyPrintBtn").addEventListener("click", printEc23);
 
-  container.querySelector("#cmdChiefSel").addEventListener("change", (e) => onCommandChange("CHIEF", e.target.value));
-  container.querySelector("#cmdCentreSel").addEventListener("change", (e) => onCommandChange("CENTRE", e.target.value));
-  container.querySelector("#cmdDsSel").addEventListener("change", (e) => onCommandChange("DS", e.target.value));
-
-  unsubStaff = subscribeCenterSection("staff", (raw) => {
-    if (destroyed) return;
-    const tUser = normUser(username || getMyUsername());
-    const list = Object.entries(raw || {})
-      .map(([id, v]) => ({ id, name: String(v?.Name ?? v?.name ?? "").trim(), designation: String(v?.Designation ?? v?.designation ?? "Asstt.").trim(), username: String(v?.Username ?? v?.username ?? "").trim() }))
-      .filter((x) => x.name && (!tUser || !x.username || normUser(x.username) === tUser));
-    staffMaster = list;
-    syncCommandDropdowns();
-    renderTable();
+  container.querySelector("#dutySaveBtn").addEventListener("click", async () => {
+    if (isLocked) return setErr("Duty module locked hai.");
+    const code = await getMyCentreCode();
+    const fk = makeFrameKey(activeDate, activeShift);
+    const assignments = {};
+    staffMaster.forEach((s) => {
+      if (checkedMap[s.name]) {
+        assignments[s.name] = { room: roomMap[s.name] || "On Duty", role: roleMap[s.name] || defaultRole(s.designation, shiftStrength), baseDesig: s.designation };
+      }
+    });
+    await set(ref(rtdb, `centers/${code}/dutyPlans/${fk}`), {
+      username: userKey, date: activeDate, shift: activeShift, shiftStrength, assignments, updatedAt: new Date().toISOString()
+    });
+    hasSavedDuty = Object.keys(assignments).length > 0;
+    renderAll();
+    setOk(`Duty roster saved (${Object.keys(assignments).length} staff).`);
   });
 
-  unsubRooms = subscribeRoomsMaster((list) => { if (!destroyed) { roomsMaster = list || []; renderTable(); } }, username);
+  container.querySelector("#dutyLockBtn").addEventListener("click", async () => {
+    await saveFrameModuleLock(activeDate, activeShift, "duty", !isLocked, username);
+    await syncLocks();
+  });
+
+  container.querySelector("#dutyChiefSelect").addEventListener("change", (e) => applyCommandChoice("CHIEF", e.target.value));
+  container.querySelector("#dutyCentreSelect").addEventListener("change", (e) => applyCommandChoice("CENTRE", e.target.value));
+  container.querySelector("#dutyDsSelect").addEventListener("change", (e) => applyCommandChoice("DS", e.target.value));
+
+  placeEl.addEventListener("change", () => {
+    const clean = (placeEl.value || "").trim() || "Sampla";
+    placeEl.value = clean;
+    try { localStorage.setItem(placeKey, clean); } catch (_) {}
+    container.querySelector("#dutyPreviewArea").innerHTML = buildEc23Html();
+  });
+
+  container.querySelector("#dutyPrintBtn").addEventListener("click", () => {
+    const w = window.open("", "_blank");
+    w.document.write(`<!DOCTYPE html><html><head><title>Form No. Ec-2(3)</title><style>
+      @page{size:A4 portrait;margin:6mm;}body{font-family:Arial,sans-serif;color:#000;margin:0;}
+      table{width:100%;border-collapse:collapse;font-size:12.5px;text-align:center;}th,td{border:1.5px solid #000;padding:5px 6px;}
+    </style></head><body>${buildEc23Html()}<script>setTimeout(()=>window.print(),300)<\/script></body></html>`);
+    w.document.close();
+  });
+
   unsubLocks = subscribeCenterSection("locks", (raw) => {
     if (destroyed) return;
-    const fk = makeFrameKey(activeDate, activeShift).toLowerCase();
-    const entry = raw && Object.entries(raw).find(([k]) => k.toLowerCase() === fk)?.[1];
-    isLocked = isTruthy(entry?.duty ?? entry?.locked);
-    applyLock();
+    lastLocksRaw = raw;
+    isLocked = extractDutyLock(raw, activeDate, activeShift);
+    renderAll();
+  });
+
+  getMyCentreCode().then((code) => {
+    if (destroyed || !code) return;
+    unsubStaff = onValue(ref(rtdb, `centers/${code}/staff`), (snap) => {
+      if (destroyed) return;
+      const val = snap.exists() ? snap.val() : {};
+      staffMaster = Object.values(val || {}).filter((s) => s && s.name).map((s) => ({
+        name: String(s.name).trim(), designation: String(s.designation || "Assistant").trim()
+      }));
+      loadFrameData();
+    });
+    unsubRooms = onValue(ref(rtdb, `centers/${code}/rooms`), (snap) => {
+      if (destroyed) return;
+      const val = snap.exists() ? snap.val() : {};
+      roomsMaster = Object.values(val || {}).filter((r) => r && (r.roomName || r.name)).map((r) => ({
+        roomName: String(r.roomName || r.name).trim()
+      }));
+      renderAll();
+    });
   });
 
   if (window.mduPortal?.onFrameChange) {
@@ -509,11 +602,11 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       if (next.view && next.view !== "duty") return;
       activeDate = normDateISO(next.date) || activeDate;
       activeShift = normShift(next.shift || activeShift);
-      bindFrame();
+      loadFrameData();
     });
   }
 
-  bindFrame();
+  loadFrameData();
 
   return () => {
     destroyed = true;
