@@ -306,15 +306,15 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       .duty-table-wrap { max-height: 420px; overflow: auto; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; }
       .duty-table-wrap th { position: sticky; top: 0; background: #0f172a; color: #fff; z-index: 2; }
       .duty-chk { width: 17px; height: 17px; cursor: pointer; }
-      .duty-preview-box { width: 210mm; max-width: 100%; margin: 14px auto 0 auto; border: 1.5px solid #000; background: #fff; color: #000; padding: 14px 18px; box-sizing: border-box; font-family: Arial, sans-serif; }
+      .duty-preview-box { width: 210mm; max-width: 100%; margin: 16px auto 0 auto; border: 1.5px solid #000; background: #fff; color: #000; padding: 24px 28px; box-sizing: border-box; font-family: Arial, sans-serif; }
       .duty-sheet-top { display: flex; justify-content: space-between; font-size: 12px; font-weight: 700; }
-      .duty-sheet-title { text-align: center; margin: 6px 0 2px 0; font-family: "Times New Roman", serif; font-size: 22px; font-weight: 700; }
-      .duty-sheet-sub { text-align: center; font-size: 14px; font-weight: 700; margin-bottom: 12px; }
-      .duty-sheet-meta { font-size: 15px; line-height: 1.85; margin-bottom: 14px; }
+      .duty-sheet-title { text-align: center; margin: 8px 0 3px 0; font-family: "Times New Roman", serif; font-size: 22px; font-weight: 700; }
+      .duty-sheet-sub { text-align: center; font-size: 14px; font-weight: 700; margin-bottom: 14px; }
+      .duty-sheet-meta { font-size: 15px; line-height: 1.85; margin-bottom: 16px; }
       .duty-sheet-meta .duty-ul { display: inline-block; border-bottom: 1px dashed #000; font-weight: 700; text-align: center; padding: 0 6px; }
       .duty-preview-box table { width: 100%; border-collapse: collapse; font-size: 13px; text-align: center; border: 2px solid #000; }
       .duty-preview-box th, .duty-preview-box td { border: 1.5px solid #000; padding: 6px 8px; }
-      .duty-sign-row { display: flex; justify-content: space-between; margin-top: 72px; padding-top: 8px; font-size: 15px; font-weight: 700; }
+      .duty-sign-row { display: flex; justify-content: space-between; margin-top: 84px; padding-top: 12px; font-size: 15px; font-weight: 700; }
     </style>
 
     <div class="subbox row" style="justify-content:space-between;">
@@ -534,7 +534,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     syncCommandDropdowns();
     container.querySelector("#dutyStrengthText").textContent = `Shift Candidates: ${shiftStrength}`;
     container.querySelector("#dutyRuleText").textContent = shiftStrength <= 30
-      ? "Rule: ≤ 30 Students = DS works as Assistant"
+      ? "Rule: ≤ 30 Students = DS as Assistant"
       : "Rule: ≥ 31 Students = Separate DS + Assistants";
 
     const roomNames = new Set(roomsMaster.map((r) => r.roomName));
@@ -801,16 +801,16 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
   container.querySelector("#dutyPrintBtn").addEventListener("click", () => {
     const w = window.open("", "_blank");
     w.document.write(`<!DOCTYPE html><html><head><title>Form No. Ec-2(3)</title><style>
-      @page{size:A4 portrait;margin:10mm 12mm;}
+      @page{size:A4 portrait;margin:16mm 18mm;}
       body{font-family:Arial,sans-serif;color:#000;margin:0;padding:0;background:#fff;}
       .duty-sheet-top{display:flex;justify-content:space-between;font-size:12px;font-weight:700;}
-      .duty-sheet-title{text-align:center;margin:6px 0 2px 0;font-family:"Times New Roman",serif;font-size:22px;font-weight:700;}
-      .duty-sheet-sub{text-align:center;font-size:14px;font-weight:700;margin-bottom:12px;}
-      .duty-sheet-meta{font-size:15px;line-height:1.85;margin-bottom:14px;}
+      .duty-sheet-title{text-align:center;margin:8px 0 3px 0;font-family:"Times New Roman",serif;font-size:22px;font-weight:700;}
+      .duty-sheet-sub{text-align:center;font-size:14px;font-weight:700;margin-bottom:14px;}
+      .duty-sheet-meta{font-size:15px;line-height:1.85;margin-bottom:16px;}
       .duty-sheet-meta .duty-ul{display:inline-block;border-bottom:1px dashed #000;font-weight:700;text-align:center;padding:0 6px;}
       table{width:100%;border-collapse:collapse;font-size:13px;text-align:center;border:2px solid #000;}
       th,td{border:1.5px solid #000;padding:6px 8px;}
-      .duty-sign-row{display:flex;justify-content:space-between;margin-top:78px;padding-top:10px;font-size:15px;font-weight:700;}
+      .duty-sign-row{display:flex;justify-content:space-between;margin-top:88px;padding-top:12px;font-size:15px;font-weight:700;}
     </style></head><body>${buildEc23Html()}<script>setTimeout(()=>window.print(),300)<\/script></body></html>`);
     w.document.close();
   });
