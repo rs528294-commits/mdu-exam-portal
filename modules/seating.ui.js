@@ -54,23 +54,32 @@ function seatPairKey(roll, code) {
 function extractSeatingLock(raw, dateStr, shiftStr) {
   if (!raw || typeof raw !== "object") return false;
   const fk = makeFrameKey(dateStr, shiftStr).toLowerCase();
-  const entry = Object.entries(raw).find(([k]) => String(k).toLowerCase() === fk)?.[1];
-  if (entry && typeof entry === "object") {
-    if (entry.seating && typeof entry.seating === "object") {
-      return isTruthy(entry.seating.locked);
-    }
-    if (entry.seating !== undefined) return isTruthy(entry.seating);
-    if (entry.locked !== undefined) return isTruthy(entry.locked);
-  }
   const targetDate = normDateISO(dateStr);
   const targetShift = normShift(shiftStr).toLowerCase();
-  return Object.values(raw).some((item) => {
+
+  const entry = Object.entries(raw).find(([k]) => String(k).toLowerCase() === fk)?.[1];
+  let frameLocked = null;
+  if (entry && typeof entry === "object") {
+    if (entry.seating && typeof entry.seating === "object") {
+      frameLocked = isTruthy(entry.seating.locked);
+    } else if (entry.seating !== undefined) {
+      frameLocked = isTruthy(entry.seating);
+    } else if (entry.locked !== undefined) {
+      frameLocked = isTruthy(entry.locked);
+    }
+  }
+
+  const legacyLocked = Object.values(raw).some((item) => {
     if (!item || typeof item !== "object") return false;
     const mod = String(item.ModuleKey ?? item.moduleKey ?? "").toLowerCase();
     const dt = normDateISO(item.Date ?? item.date ?? "");
     const sh = String(item.Shift ?? item.shift ?? "").toLowerCase();
     return mod === "seating" && dt === targetDate && sh === targetShift && isTruthy(item.IsLocked ?? item.locked);
   });
+
+  if (frameLocked === true || legacyLocked) return true;
+  if (frameLocked === false) return false;
+  return false;
 }
 
 export function mountSeatingStudio(container, { username, frame, onCounts }) {
