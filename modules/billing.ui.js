@@ -37,6 +37,28 @@ function normName(n) {
   return String(n ?? "").replace(/\s+/g, " ").trim().toLowerCase();
 }
 
+function looseName(n) {
+  return normName(n)
+    .replace(/\b(dr|sh|shri|smt|ms|mrs|mr|prof|er)\.?\s+/gi, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function extractBenId(obj) {
+  if (!obj || typeof obj !== "object") return "";
+  const raw =
+    obj.beneficiaryId ??
+    obj.BeneficiaryId ??
+    obj.beneficiaryID ??
+    obj["Beneficiary ID"] ??
+    obj.benId ??
+    obj.ben_id ??
+    obj["Ben ID"] ??
+    obj.ben ??
+    "";
+  return String(raw).replace(/\s+/g, " ").trim().toUpperCase();
+}
+
 function fmtDate(iso) {
   const p = String(iso || "").split("-");
   return p.length === 3 && p[0].length === 4 ? `${p[2]}-${p[1]}-${p[0]}` : iso || "";
@@ -320,12 +342,28 @@ export function mountBillingModule(container, ctx = {}) {
   }
 
   async function readCentreDutyAndStaff() {
-    const [rosterSnap, assignSnap, plansSnap, legacySnap, staffSnap, ansSnap, locksSnap] = await Promise.all([
+    const [
+      rosterSnap,
+      assignSnap,
+      plansSnap,
+      legacySnap,
+      staffSnap,
+      staffMasterSnap,
+      staffBenSnap,
+      benSnap,
+      userStaffSnap,
+      ansSnap,
+      locksSnap
+    ] = await Promise.all([
       get(ref(rtdb, `centers/${centreCode}/dutyRoster`)).catch(() => null),
       get(ref(rtdb, `centers/${centreCode}/dutyAssignments`)).catch(() => null),
       get(ref(rtdb, `centers/${centreCode}/dutyPlans`)).catch(() => null),
       get(ref(rtdb, `centers/${centreCode}/Duty_State_Store`)).catch(() => null),
       get(ref(rtdb, `centers/${centreCode}/staff`)).catch(() => null),
+      get(ref(rtdb, `centers/${centreCode}/staffMaster`)).catch(() => null),
+      get(ref(rtdb, `centers/${centreCode}/staffBeneficiaries`)).catch(() => null),
+      get(ref(rtdb, `centers/${centreCode}/beneficiaries`)).catch(() => null),
+      get(ref(rtdb, `users/${userKey}/staff`)).catch(() => null),
       get(ref(rtdb, `centers/${centreCode}/answerBooks`)).catch(() => null),
       get(ref(rtdb, `centers/${centreCode}/locks`)).catch(() => null)
     ]);
@@ -353,15 +391,59 @@ export function mountBillingModule(container, ctx = {}) {
       });
     }
 
+    const benExact = new Map();
+    const benLoose = new Map();
+    const registerBen = (name, ben) => {
+      const cleanBen = String(ben || "").trim().toUpperCase();
+      if (!name || !cleanBen) return;
+      const ek = normName(name);
+      const lk = looseName(name);
+      if (ek && !benExact.has(ek)) benExact.set(ek, cleanBen);
+      if (lk && !benLoose.has(lk)) benLoose.set(lk, cleanBen);
+    };
+
+    [staffSnap, staffMasterSnap, userStaffSnap].forEach((snap) => {
+      if (!snap?.exists()) return;
+      const val = snap.val();
+      if (Array.isArray(val)) {
+        val.forEach((s) => s && registerBen(s.name ?? s.Name ?? s.staffName, extractBenId(s)));
+      } else if (val && typeof val === "object") {
+        Object.entries(val).forEach(([k, s]) => {
+          if (s && typeof s === "object") registerBen(s.name ?? s.Name ?? s.staffName ?? k, extractBenId(s));
+          else if (typeof s === "string") registerBen(k, s);
+        });
+      }
+    });
+
+    [staffBenSnap, benSnap].forEach((snap) => {
+      if (!snap?.exists()) return;
+      const val = snap.val();
+      if (Array.isArray(val)) {
+        val.forEach((item) => {
+          if (!item || typeof item !== "object") return;
+          registerBen(item.name ?? item.Name ?? item.staffName, extractBenId(item));
+        });
+      } else if (val && typeof val === "object") {
+        Object.entries(val).forEach(([k, item]) => {
+          if (item && typeof item === "object") registerBen(item.name ?? item.Name ?? item.staffName ?? k, extractBenId(item));
+          else if (typeof item === "string") registerBen(k, item);
+        });
+      }
+    });
+
     const staffList = Object.values(staffSnap?.exists() ? staffSnap.val() : {})
       .filter((s) => s && (s.name || s.Name))
-      .map((s) => ({
-        name: String(s.name ?? s.Name).replace(/\s+/g, " ").trim(),
-        designation: String(s.designation ?? s.Designation ?? "Assistant").trim(),
-        beneficiaryId: String(s.beneficiaryId ?? s.BeneficiaryId ?? s.benId ?? "").trim().toUpperCase()
-      }));
+      .map((s) => {
+        const name = String(s.name ?? s.Name).replace(/\s+/g, " ").trim();
+        const ben = extractBenId(s) || benExact.get(normName(name)) || benLoose.get(looseName(name)) || "";
+        return {
+          name,
+          designation: String(s.designation ?? s.Designation ?? "Assistant").trim(),
+          beneficiaryId: ben
+        };
+      });
 
-    return { records, staffList, answerStrength };
+    return { records, staffList, answerStrength, benExact, benLoose };
   }
 
   function populateOfficerSelects(staffList, records) {
@@ -427,7 +509,7 @@ export function mountBillingModule(container, ctx = {}) {
     }).join("");
   }
 
-  function buildBundle(records, staffList, answerStrength, fDate, tDate) {
+  function buildBundle(records, staffList, answerStrength, fDate, tDate, benExact, benLoose) {
     const teachSet = new Set([...container.querySelectorAll(".b-td:checked")].map((x) => x.value));
     const nonTeachSet = new Set([...container.querySelectorAll(".b-ntd:checked")].map((x) => x.value));
     const includeOC = container.querySelector("#billOpenClose").checked;
@@ -539,16 +621,25 @@ export function mountBillingModule(container, ctx = {}) {
       return { date: dt, mStr, eStr, mAmt, eAmt, total: mAmt + eAmt };
     });
 
-    const benMap = new Map(staffList.map((s) => [normName(s.name), s.beneficiaryId]));
+    const exactMap = benExact || new Map();
+    const looseMap = benLoose || new Map();
+    staffList.forEach((s) => {
+      if (s.beneficiaryId) {
+        if (!exactMap.has(normName(s.name))) exactMap.set(normName(s.name), s.beneficiaryId);
+        if (!looseMap.has(looseName(s.name))) looseMap.set(looseName(s.name), s.beneficiaryId);
+      }
+    });
+    const lookupBen = (name) => exactMap.get(normName(name)) || looseMap.get(looseName(name)) || "";
+
     const cat1List = packCat(cat1), cat3List = packCat(cat3);
     const benRows = [
-      ...cat1List.map((p) => ({ name: p.name, desig: "Supdt in Centre", amount: p.amount, ben: benMap.get(normName(p.name)) || "" })),
-      ...cat2Rows.map((r) => ({ name: r.name, desig: r.role, amount: r.netPayable, ben: benMap.get(normName(r.name)) || "" })),
-      ...cat3List.map((p) => ({ name: p.name, desig: "Clerk-in-Chief", amount: p.amount, ben: benMap.get(normName(p.name)) || "" }))
+      ...cat1List.map((p) => ({ name: p.name, desig: "Supdt in Centre", amount: p.amount, ben: lookupBen(p.name) })),
+      ...cat2Rows.map((r) => ({ name: r.name, desig: r.role, amount: r.netPayable, ben: lookupBen(r.name) })),
+      ...cat3List.map((p) => ({ name: p.name, desig: "Clerk-in-Chief", amount: p.amount, ben: lookupBen(p.name) }))
     ];
     if (seatingTotal > 0) {
       const typist = (container.querySelector("#billTypist").value || "Seating Plan").trim();
-      benRows.push({ name: typist, desig: "Seating Plan", amount: seatingTotal, ben: benMap.get(normName(typist)) || "" });
+      benRows.push({ name: typist, desig: "Seating Plan", amount: seatingTotal, ben: lookupBen(typist) });
     }
 
     return {
@@ -567,7 +658,6 @@ export function mountBillingModule(container, ctx = {}) {
     const fDisp = fmtDate(bundle.fromDate);
     const tDisp = fmtDate(bundle.toDate);
 
-    // 1. Category 1 (Supdt.-in-Chief) & Category 3 (Clerk-in-Chief)
     if (mode === "CAT1" || mode === "CAT3") {
       const list = mode === "CAT1" ? bundle.category1 : bundle.category3;
       const roleHeading = mode === "CAT1" ? "Supdt.-in-Chief" : "Clerk-in-Chief";
@@ -625,7 +715,6 @@ export function mountBillingModule(container, ctx = {}) {
       `).join("");
     }
 
-    // 2. Seating Plan Typing Remuneration Bill
     if (mode === "SEATING") {
       const sb = bundle.seatingBill;
       const typistName = (container.querySelector("#billTypist").value || "Centre Clerk").trim();
@@ -683,7 +772,6 @@ export function mountBillingModule(container, ctx = {}) {
       `;
     }
 
-    // 3. Beneficiary ID Summary Sheet
     if (mode === "BEN") {
       const b = bundle.beneficiary;
       return `
@@ -727,7 +815,6 @@ export function mountBillingModule(container, ctx = {}) {
       `;
     }
 
-    // 4. Category 2: Consolidated Remuneration Matrix Bill
     const dates = bundle.dates;
     const rows = bundle.category2.rows;
     if (!rows.length) return `<div class="err">Category 2 mein koi record nahi mila.</div>`;
@@ -877,8 +964,8 @@ export function mountBillingModule(container, ctx = {}) {
     const mode = btn.dataset.m;
     const fDate = normDateISO(fromEl.value) || "2026-12-11";
     const tDate = normDateISO(toEl.value) || "2026-12-26";
-    const { records, staffList, answerStrength } = await readCentreDutyAndStaff();
-    const bundle = buildBundle(records, staffList, answerStrength, fDate, tDate);
+    const { records, staffList, answerStrength, benExact, benLoose } = await readCentreDutyAndStaff();
+    const bundle = buildBundle(records, staffList, answerStrength, fDate, tDate, benExact, benLoose);
     if (!bundle) return setErr(`Selected range mein koi duty record nahi mila (Total RTDB duty rows read: ${records.length}).`);
     setErr("");
     lastBundle = bundle;
