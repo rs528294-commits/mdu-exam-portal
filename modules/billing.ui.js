@@ -216,8 +216,8 @@ export function mountBillingModule(container, ctx = {}) {
   container.innerHTML = `
     <style>
       .bill-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin: 10px 0; }
-      .bill-sheet { background: #fff; color: #000; border: 1.5px solid #000; padding: 14px 18px; font-family: "Times New Roman", serif; margin-bottom: 14px; }
-      .bill-sheet table { width: 100%; border-collapse: collapse; font-size: 11.5px; text-align: center; }
+      .bill-sheet { background: #fff; color: #000; border: 1.5px solid #000; padding: 15px 18px; font-family: "Times New Roman", Times, serif; margin-bottom: 18px; }
+      .bill-sheet table { width: 100%; border-collapse: collapse; text-align: center; }
       .bill-sheet th, .bill-sheet td { border: 1px solid #000; padding: 3px 5px; }
       .bill-dates-grid { display: flex; flex-wrap: wrap; gap: 8px; max-height: 150px; overflow: auto; }
     </style>
@@ -564,73 +564,294 @@ export function mountBillingModule(container, ctx = {}) {
   function renderBillHtml(bundle, mode) {
     const college = (prof.collegeName || "GOVT. COLLEGE SAMPLA").toUpperCase();
     const title = (container.querySelector("#billTitle").value || "UG/PG").trim();
+    const fDisp = fmtDate(bundle.fromDate);
+    const tDisp = fmtDate(bundle.toDate);
 
+    // 1. Category 1 (Supdt.-in-Chief) & Category 3 (Clerk-in-Chief)
     if (mode === "CAT1" || mode === "CAT3") {
       const list = mode === "CAT1" ? bundle.category1 : bundle.category3;
-      if (!list.length) return `<div class="err">Is range mein koi record nahi mila.</div>`;
+      const roleHeading = mode === "CAT1" ? "Supdt.-in-Chief" : "Clerk-in-Chief";
+      const signTitle = mode === "CAT1" ? "Supdt. In Chief" : "Clerk of Supdt.-in-Chief";
+      if (!list.length) return `<div class="err">Is range mein ${esc(roleHeading)} ki koi saved duty nahi mili.</div>`;
+
       return list.map((p) => `
-        <div class="bill-sheet">
-          <h4 style="text-align:center;margin:0;">OFFICE OF THE PRINCIPAL ${esc(college)}</h4>
-          <p style="text-align:center;font-weight:700;">Bill for <u>${esc(p.name)}</u> (${esc(p.role)}) | ${esc(fmtDate(bundle.fromDate))} to ${esc(fmtDate(bundle.toDate))} | Centre ${esc(centreCode)}</p>
-          <table><thead><tr><th>Sr.</th><th>Date</th><th>Morning</th><th>Evening</th><th>Centres</th></tr></thead><tbody>
-            ${p.rows.map((r, i) => `<tr><td>${i + 1}</td><td>${esc(fmtDate(r.date))}</td><td>${r.morning ? (r.morning.isDouble ? "P (Double)" : "P") : ""}</td><td>${r.evening ? (r.evening.isDouble ? "P (Double)" : "P") : ""}</td><td>${i === 0 ? "1" : ""}</td></tr>`).join("")}
-            <tr><td colspan="2"><b>Total</b></td><td colspan="2"><b>Single: ${p.singleDuties} + Double: ${p.doubleDuties}</b></td><td><b>Total: ${p.totalDuties}</b></td></tr>
-          </tbody></table>
-          <div style="margin-top:8px;font-weight:700;">Amount: ₹${p.amount}/- (Rs. ${p.amountWords})</div>
+        <div class="bill-sheet bill-print-sheet" style="font-family:'Times New Roman',Times,serif;color:#000;padding:18px 20px;border:1.5px solid #000;">
+          <h4 style="text-align:center;margin:0;font-size:18px;font-weight:700;">OFFICE OF THE PRINCIPAL ${esc(college)}</h4>
+          <p style="text-align:center;font-weight:700;font-size:14px;margin:10px 0 14px 0;line-height:1.5;">
+            Remuneration Bill in respect of <u>${esc(p.name)}</u> (${esc(college)}) for performing the duty as <b>${esc(roleHeading)}</b> during the Examination held from <b>${esc(fDisp)}</b> to <b>${esc(tDisp)}</b> at Centre No. <b>${esc(centreCode)}</b>.
+          </p>
+          <table style="width:100%;border-collapse:collapse;font-size:13px;text-align:center;">
+            <thead>
+              <tr style="background:#f0f0f0;font-weight:700;">
+                <th rowspan="2" style="border:1.5px solid #000;padding:5px;width:10%;">Sr. No.</th>
+                <th rowspan="2" style="border:1.5px solid #000;padding:5px;width:25%;">Date</th>
+                <th colspan="2" style="border:1.5px solid #000;padding:5px;width:40%;">Session</th>
+                <th rowspan="2" style="border:1.5px solid #000;padding:5px;width:25%;">No. of Centres in the College</th>
+              </tr>
+              <tr style="background:#f8f9fa;font-weight:700;">
+                <th style="border:1.5px solid #000;padding:4px;">Morning</th>
+                <th style="border:1.5px solid #000;padding:4px;">Evening</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${p.rows.map((r, i) => `
+                <tr>
+                  <td style="border:1.5px solid #000;padding:4px;">${i + 1}</td>
+                  <td style="border:1.5px solid #000;padding:4px;font-weight:700;">${esc(fmtDate(r.date))}</td>
+                  <td style="border:1.5px solid #000;padding:4px;font-weight:700;">${r.morning ? (r.morning.isDouble ? "P (Double)" : "P") : ""}</td>
+                  <td style="border:1.5px solid #000;padding:4px;font-weight:700;">${r.evening ? (r.evening.isDouble ? "P (Double)" : "P") : ""}</td>
+                  <td style="border:1.5px solid #000;padding:4px;">${i === 0 ? "1" : ""}</td>
+                </tr>
+              `).join("")}
+              <tr style="font-weight:700;background:#f2f2f2;">
+                <td colspan="2" style="border:1.5px solid #000;padding:5px;">Total</td>
+                <td colspan="2" style="border:1.5px solid #000;padding:5px;">Single: ${p.singleDuties} + Double: ${p.doubleDuties}</td>
+                <td style="border:1.5px solid #000;padding:5px;">Total Duty = ${p.totalDuties}</td>
+              </tr>
+            </tbody>
+          </table>
+          <div style="margin-top:14px;font-size:14px;font-weight:700;line-height:1.8;">
+            <div>Total No. of Duties = ${p.totalDuties} &nbsp;,&nbsp; Rate @ ₹${p.rate}/- Per Session = ${p.totalDuties} × ${p.rate} = ₹${p.amount}/-</div>
+            <div>Total Amount of the Bill = ₹${p.amount}/- &nbsp;(Rs. ${esc(p.amountWords)})</div>
+          </div>
+          <div style="margin-top:8px;font-size:11px;font-weight:700;">
+            NOTE :: * "P (Double)" INDICATES DOUBLE DUTIES ON SUNDAYS / GAZETTED HOLIDAYS *
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:64px;font-size:14px;font-weight:700;line-height:1.5;">
+            <div>${esc(p.name)}<br>${esc(signTitle)}<br>Centre No. ${esc(centreCode)}</div>
+            <div style="text-align:right;">Supdt. In Chief</div>
+          </div>
         </div>
       `).join("");
     }
 
+    // 2. Seating Plan Typing Remuneration Bill
     if (mode === "SEATING") {
       const sb = bundle.seatingBill;
+      const typistName = (container.querySelector("#billTypist").value || "Centre Clerk").trim();
       return `
-        <div class="bill-sheet">
-          <h4 style="text-align:center;margin:0;">${esc(college)} — Seating Plan Remuneration Bill</h4>
-          <table><thead><tr><th>Date</th><th>Rate</th><th>M Str</th><th>E Str</th><th>M Amt</th><th>E Amt</th><th>Total</th></tr></thead><tbody>
-            ${sb.rows.map((r, i) => `<tr><td>${esc(fmtDate(r.date))}</td>${i === 0 ? `<td rowspan="${sb.rows.length}">≤200: ₹30, &gt;200: ₹50</td>` : ""}<td>${r.mStr}</td><td>${r.eStr}</td><td>${r.mAmt}</td><td>${r.eAmt}</td><td><b>${r.total}</b></td></tr>`).join("")}
-            <tr><td colspan="6" style="text-align:right;"><b>Total</b></td><td><b>₹${sb.grandTotal}/-</b></td></tr>
-          </tbody></table>
-          <div style="margin-top:8px;font-weight:700;">In Words: Rs. ${sb.grandTotalWords}</div>
+        <div class="bill-sheet bill-print-sheet" style="font-family:'Times New Roman',Times,serif;color:#000;padding:18px 20px;border:1.5px solid #000;">
+          <h4 style="text-align:center;margin:0;font-size:18px;font-weight:700;">OFFICE OF THE PRINCIPAL ${esc(college)}</h4>
+          <div style="text-align:center;font-size:15px;font-weight:700;text-decoration:underline;margin:4px 0 8px 0;">Seating Plan Remuneration Bill</div>
+          <p style="text-align:center;font-weight:700;font-size:13px;margin:0 0 12px 0;line-height:1.5;">
+            Remuneration Bill in respect of <u>${esc(typistName)}</u> (${esc(college)}) for performing the duty on A/c of Seating Plan typing expenses during the Examination held from <b>${esc(fDisp)}</b> to <b>${esc(tDisp)}</b> at Centre No. <b>${esc(centreCode)}</b>.
+          </p>
+          <table style="width:100%;border-collapse:collapse;font-size:12px;text-align:center;">
+            <thead>
+              <tr style="background:#f0f0f0;font-weight:700;">
+                <th rowspan="3" style="border:1.5px solid #000;padding:4px;width:14%;">Date</th>
+                <th colspan="5" style="border:1.5px solid #000;padding:4px;">Session</th>
+                <th rowspan="3" style="border:1.5px solid #000;padding:4px;width:14%;">Total Amount</th>
+              </tr>
+              <tr style="background:#f8f9fa;font-weight:700;">
+                <th rowspan="2" style="border:1.5px solid #000;padding:4px;width:32%;">Rate</th>
+                <th colspan="2" style="border:1.5px solid #000;padding:4px;">Strength</th>
+                <th colspan="2" style="border:1.5px solid #000;padding:4px;">Amount</th>
+              </tr>
+              <tr style="background:#f8f9fa;font-weight:700;">
+                <th style="border:1.5px solid #000;padding:3px;">Morning</th>
+                <th style="border:1.5px solid #000;padding:3px;">Evening</th>
+                <th style="border:1.5px solid #000;padding:3px;">Morning</th>
+                <th style="border:1.5px solid #000;padding:3px;">Evening</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${sb.rows.map((r, i) => `
+                <tr>
+                  <td style="border:1.5px solid #000;padding:4px;font-weight:700;">${esc(fmtDate(r.date))}</td>
+                  ${i === 0 ? `<td rowspan="${sb.rows.length}" style="border:1.5px solid #000;padding:6px;font-weight:700;vertical-align:middle;">Typing of Seating Plan: Up to 200 Candidates ₹30/- per session and Above 200 Candidates ₹50/- per session</td>` : ""}
+                  <td style="border:1.5px solid #000;padding:4px;">${r.mStr}</td>
+                  <td style="border:1.5px solid #000;padding:4px;">${r.eStr}</td>
+                  <td style="border:1.5px solid #000;padding:4px;">${r.mAmt}</td>
+                  <td style="border:1.5px solid #000;padding:4px;">${r.eAmt}</td>
+                  <td style="border:1.5px solid #000;padding:4px;font-weight:700;">${r.total}</td>
+                </tr>
+              `).join("")}
+              <tr style="background:#e9ecef;font-weight:700;font-size:13px;">
+                <td colspan="6" style="border:1.5px solid #000;padding:5px;text-align:right;">Total:</td>
+                <td style="border:1.5px solid #000;padding:5px;">₹${sb.grandTotal}/-</td>
+              </tr>
+            </tbody>
+          </table>
+          <div style="margin-top:10px;font-size:13px;font-weight:700;">
+            In Words: Rs. ${esc(sb.grandTotalWords)}
+          </div>
+          <div style="display:flex;justify-content:flex-end;margin-top:54px;font-size:14px;font-weight:700;">
+            <div style="text-align:center;">Principal<br>${esc(college)}</div>
+          </div>
         </div>
       `;
     }
 
+    // 3. Beneficiary ID Summary Sheet
     if (mode === "BEN") {
       const b = bundle.beneficiary;
       return `
-        <div class="bill-sheet">
-          <h4 style="text-align:center;margin:0;">Office of the Principal, ${esc(college)} (Centre ${esc(centreCode)})</h4>
-          <table><thead><tr><th>Sr.</th><th>Name</th><th>Designation</th><th>Amount</th><th>Beneficiary ID</th></tr></thead><tbody>
-            ${b.rows.map((r, i) => `<tr><td>${i + 1}</td><td style="text-align:left;"><b>${esc(r.name)}</b></td><td style="text-align:left;">${esc(r.desig)}</td><td style="text-align:right;"><b>${r.amount}/-</b></td><td><b>${esc(r.ben || "-")}</b></td></tr>`).join("")}
-            <tr><td colspan="3"><b>Total</b></td><td style="text-align:right;"><b>₹${b.grandTotal}/-</b></td><td></td></tr>
-          </tbody></table>
+        <div class="bill-sheet bill-print-sheet" style="font-family:'Times New Roman',Times,serif;color:#000;padding:18px 20px;border:1.5px solid #000;">
+          <h4 style="text-align:center;margin:0;font-size:18px;font-weight:700;">Office of the Principal, ${esc(college)}</h4>
+          <div style="display:flex;justify-content:space-between;font-size:14px;font-weight:700;margin:10px 0;">
+            <span>Centre Code :-${esc(centreCode)}</span>
+            <span>Exam :- ${esc(fDisp)} to ${esc(tDisp)}</span>
+          </div>
+          <table style="width:100%;border-collapse:collapse;font-size:13px;text-align:center;">
+            <thead>
+              <tr style="background:#f0f0f0;font-weight:700;">
+                <th style="border:1.5px solid #000;padding:5px;width:9%;">Sr. No</th>
+                <th style="border:1.5px solid #000;padding:5px;width:30%;">Name</th>
+                <th style="border:1.5px solid #000;padding:5px;width:23%;">Designation</th>
+                <th style="border:1.5px solid #000;padding:5px;width:16%;">Amount</th>
+                <th style="border:1.5px solid #000;padding:5px;width:22%;">Beneficiary ID</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${b.rows.map((r, i) => `
+                <tr>
+                  <td style="border:1.5px solid #000;padding:4px;">${i + 1}</td>
+                  <td style="border:1.5px solid #000;padding:4px;text-align:left;font-weight:700;">${esc(r.name)}</td>
+                  <td style="border:1.5px solid #000;padding:4px;text-align:left;">${esc(r.desig)}</td>
+                  <td style="border:1.5px solid #000;padding:4px;text-align:right;font-weight:700;">${r.amount}/-</td>
+                  <td style="border:1.5px solid #000;padding:4px;font-weight:700;">${esc(r.ben || "")}</td>
+                </tr>
+              `).join("")}
+              <tr style="background:#e9ecef;font-weight:700;font-size:14px;">
+                <td colspan="3" style="border:1.5px solid #000;padding:5px;">Total</td>
+                <td style="border:1.5px solid #000;padding:5px;text-align:right;">${b.grandTotal}/-</td>
+                <td style="border:1.5px solid #000;padding:5px;"></td>
+              </tr>
+            </tbody>
+          </table>
+          <div style="text-align:right;margin-top:54px;font-size:14px;font-weight:700;">
+            Principal<br>${esc(college)}
+          </div>
         </div>
       `;
     }
 
+    // 4. Category 2: Consolidated Remuneration Matrix Bill
     const dates = bundle.dates;
     const rows = bundle.category2.rows;
     if (!rows.length) return `<div class="err">Category 2 mein koi record nahi mila.</div>`;
+
+    const dateHeadersHtml = dates.map((dt) =>
+      `<th style="border:1px solid #000;padding:2px;font-size:10px;writing-mode:vertical-rl;transform:rotate(180deg);height:54px;">${esc(fmtShort(dt))}</th>`
+    ).join("");
+    const mStrengthCells = dates.map((dt) =>
+      `<td style="border:1px solid #000;font-size:10px;font-weight:700;padding:2px;">${bundle.strengthMap[`${dt}||Morning`] || ""}</td>`
+    ).join("");
+    const eStrengthCells = dates.map((dt) =>
+      `<td style="border:1px solid #000;font-size:10px;font-weight:700;padding:2px;">${bundle.strengthMap[`${dt}||Evening`] || ""}</td>`
+    ).join("");
+
     return `
-      <div class="bill-sheet">
-        <h4 style="text-align:center;margin:0;">MAHARSHI DAYANAND UNIVERSITY ROHTAK</h4>
-        <div style="font-weight:700;margin:4px 0 8px 0;">Bill for ${esc(title)} (${esc(fmtDate(bundle.fromDate))} to ${esc(fmtDate(bundle.toDate))}) — ${esc(college)} (${esc(centreCode)})</div>
-        <table><thead>
-          <tr><th rowspan="2">Sr.</th><th rowspan="2">Name</th><th rowspan="2">Designation</th><th rowspan="2">Session</th><th rowspan="2">Open</th><th colspan="${dates.length}">Dates</th><th rowspan="2">Close</th><th rowspan="2">Single</th><th rowspan="2">Double</th><th rowspan="2">Ses. Tot</th><th rowspan="2">M+E</th><th rowspan="2">Rate</th><th rowspan="2">Conv.</th><th rowspan="2">Net</th></tr>
-          <tr>${dates.map((d) => `<th>${esc(fmtShort(d))}</th>`).join("")}</tr>
-        </thead><tbody>
-          ${rows.map((r) => `
-            <tr>
-              <td rowspan="2">${r.srNo}</td><td rowspan="2" style="text-align:left;"><b>${esc(r.name)}</b></td><td rowspan="2">${esc(r.role)}</td>
-              <td>M</td><td></td>${dates.map((d) => `<td>${r.morning[d]?.present ? (r.morning[d].isDouble ? "P*" : "P") : ""}</td>`).join("")}<td></td><td>${r.mSingle}</td><td>${r.mDouble}</td><td>${r.mGrand}</td>
-              <td rowspan="2"><b>${r.totalDuties}</b></td><td rowspan="2">${r.rate}</td><td rowspan="2">${r.conv}</td><td rowspan="2"><b>${r.netPayable}</b></td>
+      <div class="bill-sheet bill-print-sheet" style="font-family:'Times New Roman',Times,serif;color:#000;font-size:11px;padding:12px 14px;border:1.5px solid #000;">
+        <div style="text-align:center;font-weight:700;font-size:16px;">MAHARSHI DAYANAND UNIVERSITY ROHTAK</div>
+        <div style="font-size:11px;line-height:1.45;margin:4px 0 6px 0;">
+          <div>Entered in the Bill Register on Page ............................................ &nbsp;&nbsp;&nbsp;&nbsp; Voucher No. ............................................</div>
+          <div style="font-weight:700;">
+            Bill for the Deputy/Assistant Superintendent and Clerk for <u>${esc(title)} (${esc(fDisp)} to ${esc(tDisp)})</u> Examination held at <u>${esc(college)}</u> Centre <u>${esc(centreCode)}</u>
+          </div>
+          <div>Dated ................................................................................................................</div>
+        </div>
+        <table style="width:100%;border-collapse:collapse;text-align:center;font-size:10.5px;">
+          <thead>
+            <tr style="background:#f0f0f0;font-weight:700;">
+              <th rowspan="2" style="border:1px solid #000;padding:2px;">Sr.</th>
+              <th rowspan="2" style="border:1px solid #000;padding:2px;min-width:125px;">Name of Dy./Asstt. Supdt. &amp; Staff</th>
+              <th rowspan="2" style="border:1px solid #000;padding:2px;min-width:82px;">Designation</th>
+              <th rowspan="2" style="border:1px solid #000;padding:2px;">Session</th>
+              <th rowspan="2" style="border:1px solid #000;padding:2px;">Open</th>
+              <th colspan="${dates.length}" style="border:1px solid #000;padding:2px;">Date of Examination</th>
+              <th rowspan="2" style="border:1px solid #000;padding:2px;">Close</th>
+              <th rowspan="2" style="border:1px solid #000;padding:2px;">Single</th>
+              <th rowspan="2" style="border:1px solid #000;padding:2px;">Double</th>
+              <th rowspan="2" style="border:1px solid #000;padding:2px;">Session Total</th>
+              <th rowspan="2" style="border:1px solid #000;padding:2px;">M+E Duty</th>
+              <th rowspan="2" style="border:1px solid #000;padding:2px;">Rate</th>
+              <th rowspan="2" style="border:1px solid #000;padding:2px;">Local Conv. (₹50/d)</th>
+              <th rowspan="2" style="border:1px solid #000;padding:2px;">Net Amt. Payable</th>
             </tr>
-            <tr>
-              <td>E</td><td>${r.hasOpen ? "P" : ""}</td>${dates.map((d) => `<td>${r.evening[d]?.present ? (r.evening[d].isDouble ? "P*" : "P") : ""}</td>`).join("")}<td>${r.hasClose ? "P" : ""}</td><td>${r.eSingle}</td><td>${r.eDouble}</td><td>${r.eGrand}</td>
+            <tr style="background:#f8f9fa;">
+              ${dateHeadersHtml}
             </tr>
-          `).join("")}
-          <tr><td colspan="${dates.length + 12}" style="text-align:left;"><b>Total Rs. ${bundle.category2.grandTotalWords}</b></td><td><b>TOTAL</b></td><td><b>₹${bundle.category2.grandTotal}</b></td></tr>
-        </tbody></table>
+            <tr style="background:#eef6ff;">
+              <th colspan="3" style="border:1px solid #000;text-align:right;padding-right:5px;font-size:10px;">Morning Strength:</th>
+              <th style="border:1px solid #000;font-size:10px;">Morning</th>
+              <th style="border:1px solid #000;"></th>
+              ${mStrengthCells}
+              <th colspan="8" style="border:1px solid #000;"></th>
+            </tr>
+            <tr style="background:#eef6ff;">
+              <th colspan="3" style="border:1px solid #000;text-align:right;padding-right:5px;font-size:10px;">Evening Strength:</th>
+              <th style="border:1px solid #000;font-size:10px;">Evening</th>
+              <th style="border:1px solid #000;"></th>
+              ${eStrengthCells}
+              <th colspan="8" style="border:1px solid #000;"></th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows.map((r) => `
+              <tr>
+                <td rowspan="2" style="border:1px solid #000;font-weight:700;">${r.srNo}</td>
+                <td rowspan="2" style="border:1px solid #000;text-align:left;padding:2px 4px;font-weight:700;">${esc(r.name)}</td>
+                <td rowspan="2" style="border:1px solid #000;font-weight:700;">${esc(r.role)}</td>
+                <td style="border:1px solid #000;font-size:10px;">Morning</td>
+                <td style="border:1px solid #000;"></td>
+                ${dates.map((d) => {
+                  const mk = r.morning[d];
+                  if (!mk || !mk.present) return `<td style="border:1px solid #000;"></td>`;
+                  return `<td style="border:1px solid #000;font-weight:${mk.isDouble ? "900" : "600"};background:${mk.isDouble ? "#ffe69c" : "transparent"};">${mk.isDouble ? "P*" : "P"}</td>`;
+                }).join("")}
+                <td style="border:1px solid #000;"></td>
+                <td style="border:1px solid #000;">${r.mSingle}</td>
+                <td style="border:1px solid #000;">${r.mDouble}</td>
+                <td style="border:1px solid #000;font-weight:700;">${r.mGrand}</td>
+                <td rowspan="2" style="border:1px solid #000;font-weight:700;font-size:12px;">${r.totalDuties}</td>
+                <td rowspan="2" style="border:1px solid #000;">${r.rate}</td>
+                <td rowspan="2" style="border:1px solid #000;">${r.conv}</td>
+                <td rowspan="2" style="border:1px solid #000;font-weight:700;font-size:12px;">${r.netPayable}</td>
+              </tr>
+              <tr>
+                <td style="border:1px solid #000;font-size:10px;">Evening</td>
+                <td style="border:1px solid #000;font-weight:700;">${r.hasOpen ? "P" : ""}</td>
+                ${dates.map((d) => {
+                  const mk = r.evening[d];
+                  if (!mk || !mk.present) return `<td style="border:1px solid #000;"></td>`;
+                  return `<td style="border:1px solid #000;font-weight:${mk.isDouble ? "900" : "600"};background:${mk.isDouble ? "#ffe69c" : "transparent"};">${mk.isDouble ? "P*" : "P"}</td>`;
+                }).join("")}
+                <td style="border:1px solid #000;font-weight:700;">${r.hasClose ? "P" : ""}</td>
+                <td style="border:1px solid #000;">${r.eSingle}</td>
+                <td style="border:1px solid #000;">${r.eDouble}</td>
+                <td style="border:1px solid #000;font-weight:700;">${r.eGrand}</td>
+              </tr>
+            `).join("")}
+            <tr style="background:#e9ecef;font-weight:700;font-size:11.5px;">
+              <td colspan="${dates.length + 11}" style="border:1.5px solid #000;text-align:left;padding:4px 8px;">
+                Total Rs. ${esc(bundle.category2.grandTotalWords)}
+              </td>
+              <td style="border:1.5px solid #000;">TOTAL</td>
+              <td style="border:1.5px solid #000;font-size:12.5px;">₹${bundle.category2.grandTotal}</td>
+            </tr>
+          </tbody>
+        </table>
+        <div style="margin-top:8px;font-size:10px;line-height:1.35;">
+          <div style="font-weight:700;">NOTE :: * "P*" INDICATES DOUBLE DUTIES ON SUNDAYS / GAZETTED HOLIDAYS / VACATIONS *</div>
+          <div>Certified that the persons named in the bill were actually engaged in assisting me during the days noted against the name of each individual, that they worked to my entire satisfaction and that expenditure charged in this bill could not in the interest of the M.D.University Rohtak be avoided.</div>
+          <div><b>N.B. (1)</b> Full address of each person should be given to ensure speedy payment. &nbsp; <b>(2)</b> Claim of Asstt. Supdt. employed for Practical Exam should not be included in this bill. &nbsp; <b>(3)</b> Attendance for afternoon papers is shown below morning papers. &nbsp; <b>(4)</b> Sanction for extra Asstt. Supdt./Clerk or appointment of substitutes should be appended. &nbsp; <b>(5)</b> Attendance marked as 'P'.</div>
+        </div>
+        <div style="display:flex;justify-content:space-between;margin-top:16px;padding-top:6px;font-size:11px;line-height:1.55;">
+          <div>
+            <div>Budget provision exists or not ............................................</div>
+            <div>Pay Rupees (in words &amp; figures) ........................................</div>
+            <div>Budget Head .......................................................................</div>
+            <div>Examined &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; Assistant Account &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; Dated ....................</div>
+          </div>
+          <div style="text-align:right;font-weight:700;">
+            <div>Superintendent .................................................... Centre</div>
+            <div>............................................................ Examination</div>
+            <div>Address on which correspondence should be made:</div>
+            <div>${esc(college)} (Centre ${esc(centreCode)})</div>
+          </div>
+        </div>
       </div>
     `;
   }
@@ -674,7 +895,13 @@ export function mountBillingModule(container, ctx = {}) {
     const html = container.querySelector("#billPreviewArea").innerHTML;
     if (!html) return;
     const w = window.open("", "_blank");
-    w.document.write(`<!DOCTYPE html><html><head><title>MDU Bill</title><style>@page{size:A4 ${printOrient};margin:8mm;}body{font-family:"Times New Roman",serif;color:#000;}.bill-sheet{border:1.5px solid #000;padding:12px;}table{width:100%;border-collapse:collapse;font-size:11px;text-align:center;}th,td{border:1px solid #000;padding:3px 5px;}</style></head><body>${html}<script>setTimeout(()=>window.print(),300)<\/script></body></html>`);
+    w.document.write(`<!DOCTYPE html><html><head><title>MDU Bill</title><style>
+      @page{size:A4 ${printOrient};margin:7mm;}
+      body{font-family:"Times New Roman",Times,serif;color:#000;background:#fff;margin:0;padding:0;-webkit-print-color-adjust:exact !important;print-color-adjust:exact !important;}
+      .bill-print-sheet{page-break-after:always;break-after:page;border:1.5px solid #000;}
+      .bill-print-sheet:last-child{page-break-after:auto;break-after:auto;}
+      table,th,td{border-color:#000 !important;}
+    </style></head><body>${html}<script>setTimeout(()=>window.print(),350)<\/script></body></html>`);
     w.document.close();
   });
 
