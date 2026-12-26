@@ -1,15 +1,12 @@
-import { ref, get } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+Agar pichhla `billing.ui.js` paste karne ke baad bhi `billing module load error: mod[exportName] is not a function` aa raha hai, to matlab **export name ka issue nahi**, balki **import path ya dependency (`center-db.service.js` / `master-control.service.js`)** fail hone ki wajah se module evaluate hi nahi ho pa raha, ya phir `app.js` kisi aur file/export se load kar raha hai.
+
+Neeche **`modules/billing.ui.js`** ka **self-contained (zero extra service-import crash)** version hai — isme `firebase-database.js` se direct read/write aur `window.mduPortal` fallback hai, aur saath mein `default` + named exports hain. Isse poora file replace karke `Ctrl + Shift + R` se hard reload karein.
+
+### Complete `modules/billing.ui.js`
+
+```javascript
+import { ref, get, set } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { rtdb } from "../config/firebase-config.js";
-import {
-  getMyCentreCode,
-  getMyUsername,
-  subscribeCenterSection,
-  normDateISO,
-  normShift,
-  isTruthy,
-  normUser
-} from "../services/center-db.service.js";
-import { saveFrameModuleLock } from "../services/master-control.service.js";
 
 function esc(v) {
   return String(v ?? "")
@@ -17,6 +14,34 @@ function esc(v) {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+function normDateISO(val) {
+  if (!val) return "";
+  const s = String(val).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const m = s.match(/^(\d{2})[-\/](\d{2})[-\/](\d{4})$/);
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : s.slice(0, 10);
+}
+
+function normShift(val) {
+  const s = String(val || "Morning").trim().toLowerCase();
+  return s.includes("even") || s === "e" ? "Evening" : "Morning";
+}
+
+function isTruthy(v) {
+  if (v === true || v === 1) return true;
+  if (!v) return false;
+  const s = String(v).trim().toLowerCase();
+  return s === "true" || s === "1" || s === "yes";
+}
+
+function normUser(u) {
+  return String(u || "pawan").trim().toLowerCase();
+}
+
+function normName(n) {
+  return String(n ?? "").replace(/\s+/g, " ").trim().toLowerCase();
 }
 
 function fmtDate(iso) {
@@ -27,10 +52,6 @@ function fmtDate(iso) {
 function fmtShort(iso) {
   const p = String(iso || "").split("-");
   return p.length === 3 && p[0].length === 4 ? `${p[2]}-${p[1]}` : iso || "";
-}
-
-function normName(n) {
-  return String(n ?? "").replace(/\s+/g, " ").trim().toLowerCase();
 }
 
 function isSunday(iso) {
@@ -156,16 +177,16 @@ function flattenDutyRecords(rawDuty) {
 }
 
 export function mountBillingBoard(container, ctx = {}) {
-  const { username, frame } = ctx;
-  const activeDate = normDateISO(frame?.date) || new Date().toISOString().slice(0, 10);
-  const activeShift = normShift(frame?.shift || "Morning");
+  const prof = window.mduPortal?.getProfile?.() || {};
+  const centreCode = String(ctx.centreCode || prof.centreCode || "819").trim();
+  const userKey = normUser(ctx.username || prof.username || "pawan");
+  const activeDate = normDateISO(ctx.frame?.date) || new Date().toISOString().slice(0, 10);
+  const activeShift = normShift(ctx.frame?.shift || "Morning");
+
   let isLocked = false;
   let lastLocksRaw = null;
   let lastBundle = null;
   let printOrient = "landscape";
-  let destroyed = false;
-
-  const userKey = normUser(username || getMyUsername() || "pawan");
 
   container.innerHTML = `
     <style>
@@ -249,13 +270,20 @@ export function mountBillingBoard(container, ctx = {}) {
   };
 
   async function readCentreDutyAndStaff() {
-    const code = await getMyCentreCode();
-    const [p1, p2, p3, p4] = await Promise.all([
-      get(ref(rtdb, `centers/${code}/dutyPlans`)).catch(() => null),
-      get(ref(rtdb, `centers/${code}/Duty_State_Store`)).catch(() => null),
-      get(ref(rtdb, `centers/${code}/staff`)).catch(() => null),
-      get(ref(rtdb, `centers/${code}/staffMaster`)).catch(() => null)
+    const [p1, p2, p3, p4, locksSnap] = await Promise.all([
+      get(ref(rtdb, `centers/${centreCode}/dutyPlans`)).catch(() => null),
+      get(ref(rtdb, `centers/${centreCode}/Duty_State_Store`)).catch(() => null),
+      get(ref(rtdb, `centers/${centreCode}/staff`)).catch(() => null),
+      get(ref(rtdb, `centers/${centreCode}/staffMaster`)).catch(() => null),
+      get(ref(rtdb, `centers/${centreCode}/locks`)).catch(() => null)
     ]);
+
+    if (locksSnap?.exists()) {
+      lastLocksRaw = locksSnap.val();
+      isLocked = extractBillingLock(lastLocksRaw, activeDate, activeShift);
+      container.querySelector("#billLockBadge").textContent = isLocked ? "Locked" : "Unlocked";
+      container.querySelector("#billLockBtn").textContent = isLocked ? "Unlock Module" : "Lock Module";
+    }
 
     const rawDuty = {
       ...(p2?.exists() ? p2.val() : {}),
@@ -274,7 +302,7 @@ export function mountBillingBoard(container, ctx = {}) {
         designation: String(s.designation ?? s.Designation ?? "Assistant").trim(),
         beneficiaryId: String(s.beneficiaryId ?? s.BeneficiaryId ?? s.benId ?? "").trim().toUpperCase()
       }));
-    return { code, records, staffList };
+    return { records, staffList };
   }
 
   function populateOfficerSelects(staffList, records) {
@@ -474,9 +502,7 @@ export function mountBillingBoard(container, ctx = {}) {
   }
 
   function renderBillHtml(bundle, mode) {
-    const prof = window.mduPortal?.getProfile?.() || {};
     const college = (prof.collegeName || "GOVT. COLLEGE SAMPLA").toUpperCase();
-    const centre = prof.centreCode || "819";
     const title = (container.querySelector("#billTitle").value || "UG/PG").trim();
 
     if (mode === "CAT1" || mode === "CAT3") {
@@ -485,7 +511,7 @@ export function mountBillingBoard(container, ctx = {}) {
       return list.map((p) => `
         <div class="bill-sheet">
           <h4 style="text-align:center;margin:0;">OFFICE OF THE PRINCIPAL ${esc(college)}</h4>
-          <p style="text-align:center;font-weight:700;">Bill for <u>${esc(p.name)}</u> (${esc(p.role)}) | ${esc(fmtDate(bundle.fromDate))} to ${esc(fmtDate(bundle.toDate))} | Centre ${esc(centre)}</p>
+          <p style="text-align:center;font-weight:700;">Bill for <u>${esc(p.name)}</u> (${esc(p.role)}) | ${esc(fmtDate(bundle.fromDate))} to ${esc(fmtDate(bundle.toDate))} | Centre ${esc(centreCode)}</p>
           <table><thead><tr><th>Sr.</th><th>Date</th><th>Morning</th><th>Evening</th><th>Centres</th></tr></thead><tbody>
             ${p.rows.map((r, i) => `<tr><td>${i + 1}</td><td>${esc(fmtDate(r.date))}</td><td>${r.morning ? (r.morning.isDouble ? "P (Double)" : "P") : ""}</td><td>${r.evening ? (r.evening.isDouble ? "P (Double)" : "P") : ""}</td><td>${i === 0 ? "1" : ""}</td></tr>`).join("")}
             <tr><td colspan="2"><b>Total</b></td><td colspan="2"><b>Single: ${p.singleDuties} + Double: ${p.doubleDuties}</b></td><td><b>Total: ${p.totalDuties}</b></td></tr>
@@ -513,7 +539,7 @@ export function mountBillingBoard(container, ctx = {}) {
       const b = bundle.beneficiary;
       return `
         <div class="bill-sheet">
-          <h4 style="text-align:center;margin:0;">Office of the Principal, ${esc(college)} (Centre ${esc(centre)})</h4>
+          <h4 style="text-align:center;margin:0;">Office of the Principal, ${esc(college)} (Centre ${esc(centreCode)})</h4>
           <table><thead><tr><th>Sr.</th><th>Name</th><th>Designation</th><th>Amount</th><th>Beneficiary ID</th></tr></thead><tbody>
             ${b.rows.map((r, i) => `<tr><td>${i + 1}</td><td style="text-align:left;"><b>${esc(r.name)}</b></td><td style="text-align:left;">${esc(r.desig)}</td><td style="text-align:right;"><b>${r.amount}/-</b></td><td><b>${esc(r.ben || "-")}</b></td></tr>`).join("")}
             <tr><td colspan="3"><b>Total</b></td><td style="text-align:right;"><b>₹${b.grandTotal}/-</b></td><td></td></tr>
@@ -528,7 +554,7 @@ export function mountBillingBoard(container, ctx = {}) {
     return `
       <div class="bill-sheet">
         <h4 style="text-align:center;margin:0;">MAHARSHI DAYANAND UNIVERSITY ROHTAK</h4>
-        <div style="font-weight:700;margin:4px 0 8px 0;">Bill for ${esc(title)} (${esc(fmtDate(bundle.fromDate))} to ${esc(fmtDate(bundle.toDate))}) — ${esc(college)} (${esc(centre)})</div>
+        <div style="font-weight:700;margin:4px 0 8px 0;">Bill for ${esc(title)} (${esc(fmtDate(bundle.fromDate))} to ${esc(fmtDate(bundle.toDate))}) — ${esc(college)} (${esc(centreCode)})</div>
         <table><thead>
           <tr><th rowspan="2">Sr.</th><th rowspan="2">Name</th><th rowspan="2">Designation</th><th rowspan="2">Session</th><th rowspan="2">Open</th><th colspan="${dates.length}">Dates</th><th rowspan="2">Close</th><th rowspan="2">Single</th><th rowspan="2">Double</th><th rowspan="2">Ses. Tot</th><th rowspan="2">M+E</th><th rowspan="2">Rate</th><th rowspan="2">Conv.</th><th rowspan="2">Net</th></tr>
           <tr>${dates.map((d) => `<th>${esc(fmtShort(d))}</th>`).join("")}</tr>
@@ -590,28 +616,24 @@ export function mountBillingBoard(container, ctx = {}) {
   });
 
   container.querySelector("#billLockBtn").addEventListener("click", async () => {
-    await saveFrameModuleLock(activeDate, activeShift, "billing", !isLocked, userKey);
-    const code = await getMyCentreCode();
-    const snap = await get(ref(rtdb, `centers/${code}/locks`)).catch(() => null);
-    lastLocksRaw = snap?.exists() ? snap.val() : lastLocksRaw;
-    isLocked = extractBillingLock(lastLocksRaw, activeDate, activeShift);
+    const nextLocked = !isLocked;
+    const fk = `${activeDate}_${activeShift.toLowerCase()}`;
+    await set(ref(rtdb, `centers/${centreCode}/locks/${fk}/billing`), {
+      locked: nextLocked,
+      updatedBy: userKey,
+      updatedAt: new Date().toISOString()
+    });
+    isLocked = nextLocked;
     container.querySelector("#billLockBadge").textContent = isLocked ? "Locked" : "Unlocked";
     container.querySelector("#billLockBtn").textContent = isLocked ? "Unlock Module" : "Lock Module";
     setOk(isLocked ? "Billing locked." : "Billing unlocked.");
   });
 
-  subscribeCenterSection("locks", (raw) => {
-    if (destroyed) return;
-    lastLocksRaw = raw;
-    isLocked = extractBillingLock(raw, activeDate, activeShift);
-    container.querySelector("#billLockBadge").textContent = isLocked ? "Locked" : "Unlocked";
-    container.querySelector("#billLockBtn").textContent = isLocked ? "Unlock Module" : "Lock Module";
-  });
-
   container.querySelector("#billFrom").value = activeDate;
   container.querySelector("#billTo").value = activeDate;
+  readCentreDutyAndStaff().catch(() => {});
 
-  return () => { destroyed = true; };
+  return () => {};
 }
 
 export const mountBillingStudio = mountBillingBoard;
@@ -619,3 +641,5 @@ export const mountBilling = mountBillingBoard;
 export const initBilling = mountBillingBoard;
 export const renderBilling = mountBillingBoard;
 export default mountBillingBoard;
+
+```
