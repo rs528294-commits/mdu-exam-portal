@@ -1,22 +1,3 @@
-Aapke `OperationsBoard.html` (`printStaffDuty()`) aur `25122026` PDF ke hisaab se **`modules/duty.ui.js`** mein do main cheezein fix kar di hain:
-
-1. **Candidate / Strength Sync Fix:** `seatingPlans` / `Seating_State_Store` ke saath `loadExamDayStudents(activeDate, activeShift)` ka fallback jor diya hai—agar seating plan mein room count `0` ho par exam day schedule/students maujood hon, to frame strength miss nahi hogi, aur `onCounts` tabhi update hoga jab data load ho.
-2. **Exact Official `Form No. Ec-2(3)` Print & Preview Layout:**
-* Header & dashed lines (`Form No. Ec-2(3)`, `L-916-80,000-M.D.U. Press__CTP`, `Examination Centre No.`, `College`, `Place`, 3-copy note, aur `Date`) `OperationsBoard.html` ke order mein set hain.
-
-
-* **Deputy Superintendent** hamesha **Serial No. 1** par (`<= 30` strength par `Assistant`, `>= 31` par `Deputy Superintendent`), `Clerk` → **`Centre Clerk`**, aur **Chief Supdt. / Centre Supdt. / Chief Clerk** print se exclude.
-
-
-* Ek hi room mein 2 Assistants hone par **Room** aur **No. of Candidates** `rowspan` se merge honge, aur footer mein `Date :........` + `Signature of the Center Supdt.` aayega.
-
-
-
-
-
-### Complete Updated `modules/duty.ui.js`
-
-```javascript
 import {
   normRoomKey,
   subscribeSeatingSummaryForFrame,
@@ -192,12 +173,12 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
         <div class="duty-role-card">
           <strong class="small">1. Chief Supdt. / Supdt.-in-Chief (Principal / Acting):</strong>
           <select id="dutyChiefSelect"></select>
-          <div class="duty-note">Category 1 Bill (₹250) — Ec-2(3) print se exclude rahega.</div>
+          <div class="duty-note">Category 1 Bill (Rs. 250) — Ec-2(3) print se exclude rahega.</div>
         </div>
         <div class="duty-role-card">
           <strong class="small">2. Centre Superintendent (Regular / Acting):</strong>
           <select id="dutyCentreSelect"></select>
-          <div class="duty-note">Category 2 Bill (₹250) — Ec-2(3) print se exclude rahega.</div>
+          <div class="duty-note">Category 2 Bill (Rs. 250) — Ec-2(3) print se exclude rahega.</div>
         </div>
         <div class="duty-role-card">
           <strong class="small">3. Deputy Superintendent (Regular / Acting):</strong>
@@ -485,7 +466,6 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
 
     entries.sort((a, b) => (a.priority - b.priority) || ((a.order || 0) - (b.order || 0)));
 
-    // Group same-room exam-room rows together so rowspan merges cleanly
     const ordered = [];
     const used = new Set();
     entries.forEach((item, i) => {
@@ -979,5 +959,3 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     unsubFrame?.();
   };
 }
-
-```
