@@ -59,7 +59,6 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
   let roomsCount = 0;
   let staffList = [];
   let schList = [];
-  let hasReceivedScheduleSnapshot = false;
   let frameLocks = {};
   let codeLocks = {};
   let qpidMetaMap = {};
@@ -105,7 +104,6 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     <div id="mcMsg" class="ok"></div>
     <div id="mcErr" class="err"></div>
 
-    <!-- STAFF -->
     <div class="subpane" data-pane="staff">
       <form id="mcStaffForm" class="row" style="margin-bottom:8px;">
         <input id="mcStaffId" type="hidden" />
@@ -120,7 +118,6 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
       <div id="mcStaffList"></div>
     </div>
 
-    <!-- SCHEDULE -->
     <div class="subpane hidden" data-pane="schedule">
       <form id="mcSchForm" class="row" style="margin-bottom:8px;">
         <input id="mcSchId" type="hidden" />
@@ -138,7 +135,6 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
       <div id="mcSchTable"></div>
     </div>
 
-    <!-- LOCKS -->
     <div class="subpane hidden" data-pane="locks">
       <div class="subbox">
         <strong style="display:block;margin-bottom:8px;">Module Locks — <span id="mcLockFrameText">${esc(fmtDate(activeDate))} (${esc(activeShift)})</span></strong>
@@ -155,7 +151,6 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
       <div id="mcCodeLocksTable"></div>
     </div>
 
-    <!-- STUDENTS -->
     <div class="subpane hidden" data-pane="students">
       <div class="subbox row" style="justify-content:space-between;">
         <div class="row">
@@ -192,7 +187,7 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     const payload = {};
     if (roomsCount > 0) payload.rooms = roomsCount;
     if (staffList.length > 0) payload.staff = staffList.length;
-    if (schList.length > 0 || hasReceivedScheduleSnapshot) payload.schedule = schList.length;
+    if (schList.length > 0) payload.schedule = schList.length;
     if (Object.keys(payload).length) onCounts?.(payload);
   }
 
@@ -229,7 +224,6 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     showOk(`${rows.length} student records Excel mein export ho gaye.`);
   }
 
-  // Master Format Download
   container.querySelector("#mcDlTemplateBtn").addEventListener("click", () => {
     if (typeof XLSX === "undefined") return showErr("SheetJS (XLSX) library load nahi hui.");
     const wb = XLSX.utils.book_new();
@@ -240,7 +234,6 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     XLSX.writeFile(wb, "MDU_Master_Format.xlsx");
   });
 
-  // Sync Master File
   container.querySelector("#mcSyncMasterBtn").addEventListener("click", () => {
     const file = container.querySelector("#mcMasterFile").files[0];
     if (!file) return showErr("Pehle Master Excel file chunein.");
@@ -267,7 +260,6 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     reader.readAsArrayBuffer(file);
   });
 
-  // Cut-List / Centre Statement Upload
   container.querySelector("#mcUploadStmtBtn").addEventListener("click", () => {
     const file = container.querySelector("#mcStmtFile").files[0];
     if (!file) return showErr("Pehle Cut-List / Statement (.xlsx) file chunein.");
@@ -289,7 +281,6 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     reader.readAsArrayBuffer(file);
   });
 
-  // Students pagination + Export
   async function loadStudentsTable() {
     try {
       const data = await getStudentsPage({ page: stPage, pageSize: stPageSize, query: stQuery });
@@ -325,7 +316,6 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     exportStudentsExcel(data.rows, "All");
   });
 
-  // Subtabs
   container.querySelectorAll(".subtab").forEach((btn) => {
     btn.addEventListener("click", async () => {
       container.querySelectorAll(".subtab").forEach((b) => b.classList.remove("active"));
@@ -336,7 +326,6 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     });
   });
 
-  // Staff
   function renderStaff() {
     pushCounts();
     const listEl = container.querySelector("#mcStaffList");
@@ -384,7 +373,6 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     } catch (err) { showErr(err); }
   });
 
-  // Schedule
   const schCodeEl = container.querySelector("#mcSchCode");
   const schClassEl = container.querySelector("#mcSchClass");
   const schSubEl = container.querySelector("#mcSchSub");
@@ -452,7 +440,6 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     } catch (err) { showErr(err); }
   });
 
-  // Locks
   function renderLocks() {
     container.querySelector("#mcLockFrameText").textContent = `${fmtDate(activeDate)} (${activeShift})`;
     const modWrap = container.querySelector("#mcModLocks");
@@ -512,7 +499,6 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
   unsubSch = subscribeSchedule((list) => {
     if (destroyed) return;
     const nextList = list || [];
-    hasReceivedScheduleSnapshot = true;
     if (nextList.length > 0 || schList.length === 0) {
       schList = nextList;
     }
