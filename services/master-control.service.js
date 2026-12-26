@@ -111,38 +111,103 @@ export async function deleteStaff(id) {
   await remove(ref(rtdb, `centers/${code}/staff/${id}`));
 }
 
-// --- SCHEDULE ---
+// --- SCHEDULE (merges examSchedule + schedule) ---
+function mapScheduleNode(val, sourceNode, targetUser) {
+  if (!val || typeof val !== "object") return [];
+  return Object.entries(val)
+    .filter(([, s]) => s && typeof s === "object")
+    .map(([id, s]) => ({
+      id,
+      _node: sourceNode,
+      Username: s?.Username ?? s?.username ?? "",
+      "Paper Code": normalizeQpid(s?.["Paper Code"] ?? s?.paperCode ?? s?.code ?? ""),
+      "Exam Date": normDateISO(s?.["Exam Date"] ?? s?.Date ?? s?.date ?? s?.examDate ?? ""),
+      Shift: normShift(s?.Shift ?? s?.shift ?? "Morning"),
+      Class: String(s?.Class ?? s?.className ?? s?.Course ?? s?.course ?? "").trim(),
+      Subject: String(s?.Subject ?? s?.subject ?? s?.["Subject Name"] ?? "").trim()
+    }))
+    .filter((s) => s["Paper Code"] && (!targetUser || !s.Username || userMatches(s.Username, targetUser)));
+}
+
 export function subscribeSchedule(callback, usernameFilter = "") {
   let active = true;
-  let offFn = null;
+  let offExam = null;
+  let offSched = null;
   const targetUser = normUser(usernameFilter || getMyUsername());
+
+  let examRows = [];
+  let schedRows = [];
+  let gotExam = false;
+  let gotSched = false;
+
+  const emitMerged = () => {
+    if (!active || (!gotExam && !gotSched)) return;
+    const map = new Map();
+
+    // Legacy/imported examSchedule first, then schedule overrides if same key
+    for (const row of examRows) {
+      const key = `${row["Paper Code"]}__${row["Exam Date"]}__${row.Shift.toLowerCase()}`;
+      map.set(key, row);
+    }
+    for (const row of schedRows) {
+      const key = `${row["Paper Code"]}__${row["Exam Date"]}__${row.Shift.toLowerCase()}`;
+      const prev = map.get(key);
+      map.set(key, {
+        ...(prev || {}),
+        ...row,
+        Class: row.Class || prev?.Class || "",
+        Subject: row.Subject || prev?.Subject || ""
+      });
+    }
+
+    const list = Array.from(map.values()).sort(
+      (a, b) =>
+        a["Exam Date"].localeCompare(b["Exam Date"]) ||
+        a.Shift.localeCompare(b.Shift) ||
+        a["Paper Code"].localeCompare(b["Paper Code"])
+    );
+    callback(list);
+  };
 
   getMyCentreCode().then((code) => {
     if (!active) return;
-    offFn = onValue(
+
+    offExam = onValue(
+      ref(rtdb, `centers/${code}/examSchedule`),
+      (snap) => {
+        if (!active) return;
+        examRows = mapScheduleNode(snap.exists() ? snap.val() : {}, "examSchedule", targetUser);
+        gotExam = true;
+        emitMerged();
+      },
+      () => {
+        if (!active) return;
+        gotExam = true;
+        emitMerged();
+      }
+    );
+
+    offSched = onValue(
       ref(rtdb, `centers/${code}/schedule`),
       (snap) => {
         if (!active) return;
-        const val = snap.exists() ? snap.val() : {};
-        const list = Object.entries(val || {})
-          .map(([id, s]) => ({
-            id,
-            Username: s?.Username ?? s?.username ?? "",
-            "Paper Code": normalizeQpid(s?.["Paper Code"] ?? s?.paperCode ?? s?.code ?? ""),
-            "Exam Date": normDateISO(s?.["Exam Date"] ?? s?.Date ?? s?.date ?? s?.examDate ?? ""),
-            Shift: normShift(s?.Shift ?? s?.shift ?? "Morning"),
-            Class: String(s?.Class ?? s?.className ?? s?.Course ?? s?.course ?? "").trim(),
-            Subject: String(s?.Subject ?? s?.subject ?? s?.["Subject Name"] ?? "").trim()
-          }))
-          .filter((s) => s["Paper Code"] && (!targetUser || !s.Username || userMatches(s.Username, targetUser)));
-        list.sort((a, b) => a["Exam Date"].localeCompare(b["Exam Date"]) || a.Shift.localeCompare(b.Shift) || a["Paper Code"].localeCompare(b["Paper Code"]));
-        callback(list);
+        schedRows = mapScheduleNode(snap.exists() ? snap.val() : {}, "schedule", targetUser);
+        gotSched = true;
+        emitMerged();
       },
-      () => { if (active) callback([]); }
+      () => {
+        if (!active) return;
+        gotSched = true;
+        emitMerged();
+      }
     );
   });
 
-  return () => { active = false; offFn?.(); };
+  return () => {
+    active = false;
+    offExam?.();
+    offSched?.();
+  };
 }
 
 export async function saveScheduleItem({ id, paperCode, date, shift, className, subject, username }) {
@@ -168,7 +233,8 @@ export async function saveScheduleItem({ id, paperCode, date, shift, className, 
   };
 
   if (id) {
-    await set(ref(rtdb, `centers/${code}/schedule/${id}`), payload);
+    const targetNode = String(id).startsWith("examSchedule_") ? "examSchedule" : "schedule";
+    await set(ref(rtdb, `centers/${code}/${targetNode}/${id}`), payload);
     return id;
   }
   const key = `${normUser(user)}_${dt}_${sh.toLowerCase()}_${qpid}`.replace(/[^a-z0-9_-]/gi, "_");
@@ -179,7 +245,10 @@ export async function saveScheduleItem({ id, paperCode, date, shift, className, 
 export async function deleteScheduleItem(id) {
   if (!id) return;
   const code = await getMyCentreCode();
-  await remove(ref(rtdb, `centers/${code}/schedule/${id}`));
+  await Promise.all([
+    remove(ref(rtdb, `centers/${code}/schedule/${id}`)).catch(() => null),
+    remove(ref(rtdb, `centers/${code}/examSchedule/${id}`)).catch(() => null)
+  ]);
 }
 
 // --- LOCKS ---
