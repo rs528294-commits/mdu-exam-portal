@@ -10,18 +10,25 @@
     body { font-family: Arial, sans-serif; margin: 0; background: #f4f6f9; color: #1f2937; }
     .login-wrap { max-width: 480px; margin: 72px auto; padding: 0 16px; }
     .card { background: #fff; border-radius: 10px; padding: 18px; box-shadow: 0 2px 10px rgba(0,0,0,0.06); margin-bottom: 14px; }
-    .shell { display: flex; min-height: 100vh; }
-    .sidebar { width: 245px; background: #0f172a; color: #e2e8f0; padding: 16px 10px; flex-shrink: 0; display: flex; flex-direction: column; gap: 6px; }
+    .shell { display: flex; min-height: 100vh; align-items: flex-start; }
+    .sidebar {
+      width: 250px; background: #0f172a; color: #e2e8f0; padding: 16px 10px;
+      flex-shrink: 0; display: flex; flex-direction: column; gap: 6px;
+      position: sticky; top: 0; height: 100vh; overflow-y: auto;
+    }
     .brand { font-weight: 700; font-size: 16px; padding: 8px 10px 14px; border-bottom: 1px solid #334155; margin-bottom: 6px; color: #fff; }
     .nav-btn { width: 100%; text-align: left; background: transparent; color: #cbd5e1; border: none; padding: 10px 12px; border-radius: 8px; cursor: pointer; font-size: 13.5px; }
     .nav-btn:hover { background: #1e293b; color: #fff; }
     .nav-btn.active { background: #0f766e; color: #fff; font-weight: 600; }
-    .main { flex: 1; padding: 20px; overflow-x: auto; }
+    .side-actions { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; padding-top: 10px; border-top: 1px solid #334155; }
+    .main { flex: 1; padding: 20px; min-width: 0; }
     .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
     input, select, button { padding: 8px 11px; border-radius: 7px; border: 1px solid #cbd5e1; font-size: 13.5px; background: #fff; }
     button { background: #0f766e; color: #fff; border: none; cursor: pointer; font-weight: 600; }
+    button:disabled { opacity: 0.6; cursor: not-allowed; }
     button.secondary { background: #475569; }
     button.warn { background: #b45309; }
+    button.danger { background: #b91c1c; }
     button.ghost { background: #e2e8f0; color: #0f172a; padding: 5px 9px; font-size: 12px; }
     .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 14px; }
     .stat { background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; }
@@ -39,12 +46,8 @@
     .err { color: #b91c1c; font-size: 13px; margin: 6px 0; }
     .ok { color: #0f766e; font-size: 13px; margin: 6px 0; }
     .hidden { display: none !important; }
-    @media (max-width: 780px) {
-      .shell { flex-direction: column; }
-      .sidebar { width: 100%; flex-direction: row; flex-wrap: wrap; }
-      .brand { width: 100%; }
-      .nav-btn { width: auto; }
-    }
+    .modal-backdrop { position: fixed; inset: 0; background: rgba(15,23,42,0.55); display: flex; align-items: center; justify-content: center; z-index: 9999; padding: 16px; }
+    .modal-card { background: #fff; border-radius: 12px; padding: 20px; width: 100%; max-width: 480px; box-shadow: 0 12px 32px rgba(0,0,0,0.25); }
   </style>
 </head>
 <body>
@@ -71,7 +74,11 @@
       <button class="nav-btn" data-view="strength">📊 6. Consolidated Strength</button>
       <button class="nav-btn" data-view="answersheet">📄 7. Answer Sheet Record</button>
       <button class="nav-btn" data-view="bookreg">📘 8. Answer Book Register</button>
-      <button id="logoutBtn" class="nav-btn" style="margin-top:auto;background:#334155;">🚪 Logout</button>
+
+      <div class="side-actions">
+        <button id="openSecurityBtn" type="button" class="nav-btn" style="background:#1e293b;color:#fff;">🔐 Password &amp; OTP</button>
+        <button id="logoutBtn" type="button" class="nav-btn" style="background:#7f1d1d;color:#fff;">🚪 Logout</button>
+      </div>
     </aside>
 
     <main class="main">
@@ -81,12 +88,13 @@
           <small id="centerMeta"></small>
         </div>
         <div class="row">
-          <span class="small" style="font-weight:700;">Active Frame:</span>
+          <span class="small" style="font-weight:700;">Page Frame:</span>
           <input id="examDate" type="date" />
           <select id="examShift">
             <option value="Morning">Morning</option>
             <option value="Evening">Evening</option>
           </select>
+          <span id="frameDirtyTag" class="badge badge-base hidden">Unsynced</span>
           <button id="loadFrameBtn" type="button" class="secondary">Load Data</button>
         </div>
       </div>
@@ -102,6 +110,42 @@
     </main>
   </div>
 
+  <!-- Password Update + Mandatory Email + Mobile OTP Modal -->
+  <div id="securityModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="row" style="justify-content:space-between;margin-bottom:10px;">
+        <h3 style="margin:0;">🔐 Update Password, Email &amp; Mobile OTP</h3>
+        <button type="button" id="closeSecurityBtn" class="ghost">✕</button>
+      </div>
+
+      <div class="subbox">
+        <strong class="small">Step 1: Mandatory Email &amp; Mobile OTP Verification</strong>
+        <div class="row" style="margin-top:6px;">
+          <input id="secEmail" type="email" placeholder="Mandatory Email (required)" required style="width:100%;" />
+          <input id="secPhone" type="tel" placeholder="+91XXXXXXXXXX" style="flex:1;min-width:170px;" />
+          <button type="button" id="sendOtpBtn" class="secondary">Send OTP</button>
+        </div>
+        <div id="recaptcha-otp-container" style="margin-top:8px;"></div>
+        <div class="row" style="margin-top:6px;">
+          <input id="secOtp" type="text" placeholder="Enter 6-digit OTP" style="flex:1;" />
+          <button type="button" id="verifyOtpBtn" class="warn">Verify OTP &amp; Save Phone</button>
+        </div>
+      </div>
+
+      <div class="subbox">
+        <strong class="small">Step 2: Change Password (OTP Verified Required)</strong>
+        <div class="row" style="margin-top:6px;">
+          <input id="secNewPass" type="password" placeholder="New Password (min 6 chars)" style="width:100%;" />
+          <input id="secConfirmPass" type="password" placeholder="Confirm New Password" style="width:100%;" />
+          <button type="button" id="savePassBtn" style="width:100%;" disabled>Update Password</button>
+        </div>
+      </div>
+
+      <div id="secMsg" class="ok"></div>
+      <div id="secErr" class="err"></div>
+    </div>
+  </div>
+
   <script type="module">
     import { loginCenter, logoutCenter, watchAuth } from "./auth/auth.service.js";
     import { loadMastersSummary } from "./services/masters.service.js";
@@ -114,17 +158,24 @@
     const viewContainer = document.getElementById("viewContainer");
     const examDateEl = document.getElementById("examDate");
     const examShiftEl = document.getElementById("examShift");
+    const loadFrameBtn = document.getElementById("loadFrameBtn");
+    const dirtyTag = document.getElementById("frameDirtyTag");
 
-    examDateEl.value = new Date().toISOString().slice(0, 10);
+    const todayISO = new Date().toISOString().slice(0, 10);
+    examDateEl.value = todayISO;
 
     let activeProfile = null;
     let activeView = "master";
     let unmountActive = null;
     let activeController = null;
+    const pageFrames = {};
     const frameListeners = new Set();
+    let otpVerifiedForSession = false;
+
+    const getPageFrame = (view = activeView) => pageFrames[view] || { date: todayISO, shift: "Morning" };
 
     window.mduPortal = {
-      getFrame: () => ({ date: examDateEl.value, shift: examShiftEl.value }),
+      getFrame: (view) => ({ ...getPageFrame(view) }),
       getProfile: () => activeProfile,
       onFrameChange: (fn) => {
         frameListeners.add(fn);
@@ -138,6 +189,13 @@
       }
     };
 
+    function syncTopInputsToView(view) {
+      const pf = getPageFrame(view);
+      examDateEl.value = pf.date;
+      examShiftEl.value = pf.shift;
+      dirtyTag.classList.add("hidden");
+    }
+
     function mountDynamic(view, modulePath, exportName) {
       let cancelled = false;
       unmountActive = () => { cancelled = true; };
@@ -147,7 +205,7 @@
           if (cancelled || activeView !== view || !activeProfile) return;
           const cleanup = mod[exportName](viewContainer, {
             username: activeProfile.username || "",
-            frame: window.mduPortal.getFrame(),
+            frame: getPageFrame(view),
             onCounts: (c) => window.mduPortal.setCounts(c)
           });
           unmountActive = () => { cancelled = true; cleanup?.(); };
@@ -165,27 +223,24 @@
       );
       if (unmountActive) { unmountActive(); unmountActive = null; }
       activeController = null;
+      syncTopInputsToView(view);
       if (!activeProfile) return;
 
-      const frame = window.mduPortal.getFrame();
-
+      const frame = getPageFrame(view);
       if (view === "master") {
         unmountActive = mountMasterControl(viewContainer, {
-          username: activeProfile.username || "",
-          frame,
+          username: activeProfile.username || "", frame,
           onFrameChange: (ctrl) => { activeController = ctrl; },
           onCounts: (c) => window.mduPortal.setCounts(c)
         });
       } else if (view === "seating") {
         unmountActive = mountSeatingStudio(viewContainer, {
-          username: activeProfile.username || "",
-          frame,
+          username: activeProfile.username || "", frame,
           onCounts: (c) => window.mduPortal.setCounts(c)
         });
       } else if (view === "memo") {
         unmountActive = mountMemoBoard(viewContainer, {
-          username: activeProfile.username || "",
-          frame,
+          username: activeProfile.username || "", frame,
           onCounts: (c) => window.mduPortal.setCounts(c)
         });
       } else if (view === "duty") {
@@ -201,34 +256,108 @@
       }
     }
 
-    function applyFrameReload() {
-      const frame = window.mduPortal.getFrame();
-      if (activeController?.setFrame) activeController.setFrame(frame.date, frame.shift);
-      frameListeners.forEach((fn) => { try { fn(frame); } catch (_) {} });
-    }
+    // Intentionally NO auto-fetch on change; only mark unsynced until Load Data is clicked
+    examDateEl.addEventListener("change", () => dirtyTag.classList.remove("hidden"));
+    examShiftEl.addEventListener("change", () => dirtyTag.classList.remove("hidden"));
 
-    document.getElementById("loadFrameBtn").addEventListener("click", applyFrameReload);
-    examDateEl.addEventListener("change", applyFrameReload);
-    examShiftEl.addEventListener("change", applyFrameReload);
+    loadFrameBtn.addEventListener("click", async () => {
+      const nextFrame = { date: examDateEl.value || todayISO, shift: examShiftEl.value || "Morning" };
+      pageFrames[activeView] = nextFrame;
+      dirtyTag.classList.add("hidden");
+      loadFrameBtn.disabled = true;
+      loadFrameBtn.textContent = "Loading...";
+      try {
+        if (activeController?.setFrame) activeController.setFrame(nextFrame.date, nextFrame.shift);
+        frameListeners.forEach((fn) => { try { fn({ view: activeView, ...nextFrame }); } catch (_) {} });
+        if (["duty", "billing", "strength", "answersheet", "bookreg"].includes(activeView)) {
+          openView(activeView);
+        }
+      } finally {
+        loadFrameBtn.disabled = false;
+        loadFrameBtn.textContent = "Load Data";
+      }
+    });
 
     document.querySelectorAll(".nav-btn[data-view]").forEach((btn) =>
       btn.addEventListener("click", () => openView(btn.dataset.view))
     );
 
+    // Security modal handlers (wire real Firebase Auth Phone/Email methods in auth.service.js)
+    const secModal = document.getElementById("securityModal");
+    document.getElementById("openSecurityBtn").addEventListener("click", () => {
+      document.getElementById("secEmail").value = activeProfile?.email || "";
+      document.getElementById("secPhone").value = activeProfile?.phone || "";
+      document.getElementById("secMsg").textContent = "";
+      document.getElementById("secErr").textContent = "";
+      secModal.classList.remove("hidden");
+    });
+    document.getElementById("closeSecurityBtn").addEventListener("click", () => secModal.classList.add("hidden"));
+
+    document.getElementById("sendOtpBtn").addEventListener("click", async () => {
+      const email = document.getElementById("secEmail").value.trim();
+      const phone = document.getElementById("secPhone").value.trim();
+      document.getElementById("secErr").textContent = "";
+      if (!email) return (document.getElementById("secErr").textContent = "Email mandatory hai.");
+      if (!/^\+\d{10,15}$/.test(phone)) return (document.getElementById("secErr").textContent = "Phone +91XXXXXXXXXX format mein dalein.");
+      if (typeof window.mduPortal?.sendPhoneOtp !== "function") {
+        return (document.getElementById("secErr").textContent = "Firebase Phone Auth hook (window.mduPortal.sendPhoneOtp) connect karein.");
+      }
+      try {
+        await window.mduPortal.sendPhoneOtp(phone, "recaptcha-otp-container");
+        document.getElementById("secMsg").textContent = "OTP bhej diya gaya hai.";
+      } catch (err) {
+        document.getElementById("secErr").textContent = err.message || "OTP send failed.";
+      }
+    });
+
+    document.getElementById("verifyOtpBtn").addEventListener("click", async () => {
+      const otp = document.getElementById("secOtp").value.trim();
+      const email = document.getElementById("secEmail").value.trim();
+      const phone = document.getElementById("secPhone").value.trim();
+      document.getElementById("secErr").textContent = "";
+      if (!otp) return (document.getElementById("secErr").textContent = "6-digit OTP dalein.");
+      if (typeof window.mduPortal?.verifyPhoneOtpAndSave !== "function") {
+        return (document.getElementById("secErr").textContent = "Firebase OTP verify hook connect karein.");
+      }
+      try {
+        await window.mduPortal.verifyPhoneOtpAndSave(otp, { email, phone });
+        otpVerifiedForSession = true;
+        document.getElementById("savePassBtn").disabled = false;
+        document.getElementById("secMsg").textContent = "OTP verified! Email & Phone update ho gaye.";
+      } catch (err) {
+        document.getElementById("secErr").textContent = err.message || "OTP verification failed.";
+      }
+    });
+
+    document.getElementById("savePassBtn").addEventListener("click", async () => {
+      const p1 = document.getElementById("secNewPass").value;
+      const p2 = document.getElementById("secConfirmPass").value;
+      document.getElementById("secErr").textContent = "";
+      if (!otpVerifiedForSession) return (document.getElementById("secErr").textContent = "Pehle Mobile OTP verify karein.");
+      if (p1.length < 6 || p1 !== p2) return (document.getElementById("secErr").textContent = "Password min 6 chars aur dono match hone chahiye.");
+      if (typeof window.mduPortal?.updateAccountPassword !== "function") {
+        return (document.getElementById("secErr").textContent = "Password update hook connect karein.");
+      }
+      try {
+        await window.mduPortal.updateAccountPassword(p1);
+        document.getElementById("secMsg").textContent = "Password successfully update ho gaya.";
+      } catch (err) {
+        document.getElementById("secErr").textContent = err.message || "Password update failed.";
+      }
+    });
+
     document.getElementById("loginForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       document.getElementById("loginError").textContent = "";
       try {
-        await loginCenter(
-          document.getElementById("username").value.trim(),
-          document.getElementById("password").value
-        );
+        await loginCenter(document.getElementById("username").value.trim(), document.getElementById("password").value);
       } catch (err) {
         document.getElementById("loginError").textContent = err.message || "Login failed";
       }
     });
 
     document.getElementById("logoutBtn").addEventListener("click", async () => {
+      otpVerifiedForSession = false;
       if (unmountActive) { unmountActive(); unmountActive = null; }
       activeController = null;
       await logoutCenter();
@@ -251,7 +380,6 @@
 
       const summary = await loadMastersSummary(profile.username);
       window.mduPortal.setCounts(summary);
-
       openView(activeView || "master");
     });
   </script>
