@@ -1,5 +1,6 @@
 import { auth, rtdb } from "../config/firebase-config.js";
 import {
+  createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
   signOut,
   onAuthStateChanged,
@@ -38,6 +39,57 @@ function setPortalSecurityHooks(profile) {
     sendAccountPasswordReset(email || profile?.email);
   window.mduPortal.updateAccountPassword = (newPassword) =>
     updateAccountPassword(newPassword, profile?.username);
+}
+
+export async function registerCenter({ collegeName, centreCode, username, email, password }) {
+  const cName = String(collegeName || "").trim();
+  const cCode = String(centreCode || "").trim();
+  const uClean = String(username || "").trim();
+  const uKey = normUser(uClean);
+  const cleanEmail = String(email || "").trim() || toSyntheticEmail(uKey);
+  const pass = String(password || "");
+
+  if (!cName || !cCode || !uKey || !pass) {
+    throw new Error("College Name, Centre Code, Username aur Password zaroori hain.");
+  }
+  if (pass.length < 6) {
+    throw new Error("Password kam se kam 6 characters ka hona chahiye.");
+  }
+
+  const existing = await safeGet(`users/${uKey}`);
+  if (existing) {
+    throw new Error("Yeh username pehle se registered hai.");
+  }
+
+  const cred = await createUserWithEmailAndPassword(auth, cleanEmail, pass);
+  try { await sendEmailVerification(cred.user); } catch (_) {}
+
+  const now = new Date().toISOString();
+  await set(ref(rtdb, `users/${uKey}`), {
+    username: uClean,
+    collegeName: cName,
+    centreCode: cCode,
+    email: cleanEmail,
+    emailVerified: false,
+    createdAt: now
+  });
+  await update(ref(rtdb, `centers/${cCode}/profile`), {
+    collegeName: cName,
+    centreCode: cCode,
+    username: uClean,
+    email: cleanEmail,
+    updatedAt: now
+  });
+
+  currentSessionMeta = {
+    username: uClean,
+    collegeName: cName,
+    centreCode: cCode,
+    email: cleanEmail,
+    emailVerified: false
+  };
+  setPortalSecurityHooks(currentSessionMeta);
+  return currentSessionMeta;
 }
 
 export async function loginCenter(username, password) {
@@ -150,7 +202,7 @@ export async function updateAccountEmail(newEmail, { username, centreCode } = {}
 export async function sendAccountPasswordReset(email) {
   const cleanEmail = String(email || "").trim();
   if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-    throw new Error("Pehle valid email update/save karein.");
+    throw new Error("Valid email address dalein.");
   }
   await sendPasswordResetEmail(auth, cleanEmail);
   return true;
