@@ -45,6 +45,10 @@ function parseRollList(val) {
   return [];
 }
 
+function normRollDigits(r) {
+  return String(r ?? "").trim().replace(/^0+/, "");
+}
+
 function extractMemoLock(raw, dateStr, shiftStr) {
   if (!raw || typeof raw !== "object") return false;
   const targetDate = normDateISO(dateStr);
@@ -73,36 +77,88 @@ function extractMemoLock(raw, dateStr, shiftStr) {
   return Boolean(frameLocked === true || legacyLocked);
 }
 
-function normalizeMemoRecord(key, raw) {
-  if (!raw || typeof raw !== "object") return null;
-  const dt = normDateISO(raw.date ?? raw.Date ?? raw.examDate ?? "");
-  const sh = normShift(raw.shift ?? raw.Shift ?? "Morning");
-  const fk = dt ? makeFrameKey(dt, sh) : String(key || "");
-  const items = Array.isArray(raw.items)
-    ? raw.items
-    : raw.items && typeof raw.items === "object"
-      ? Object.values(raw.items)
-      : [];
+function collectFlatMemoRowsForFrame(rawMemos, targetDate, targetShift) {
+  if (!rawMemos || typeof rawMemos !== "object") return null;
+  const fkLower = makeFrameKey(targetDate, targetShift).toLowerCase();
 
+  // 1. Structured frame node: centers/{code}/memos/{date_shift}
+  const directEntry = Object.entries(rawMemos).find(([k]) => String(k).trim().toLowerCase() === fkLower)?.[1];
+  if (directEntry && typeof directEntry === "object" && (Array.isArray(directEntry.items) || Array.isArray(directEntry.absentRolls) || directEntry.codeLocks)) {
+    return {
+      kind: "structured",
+      username: directEntry.username ?? directEntry.Username ?? "",
+      date: targetDate,
+      shift: targetShift,
+      codeLocks: directEntry.codeLocks && typeof directEntry.codeLocks === "object" ? directEntry.codeLocks : {},
+      absentRolls: parseRollList(directEntry.absentRolls ?? directEntry.AbsentRolls ?? directEntry.absent),
+      strayRolls: parseRollList(directEntry.strayRolls ?? directEntry.StrayRolls ?? directEntry.stray),
+      umcRolls: parseRollList(directEntry.umcRolls ?? directEntry.UMCRolls ?? directEntry.umc),
+      items: Array.isArray(directEntry.items) ? directEntry.items : Object.values(directEntry.items || {}),
+      updatedAt: directEntry.updatedAt ?? ""
+    };
+  }
+
+  // 2. Flat legacy rows: memos_0, memos_1, ...
+  const items = [];
+  const absentRolls = [];
+  const strayRolls = [];
+  const umcRolls = [];
+  let updatedAt = "";
+
+  Object.values(rawMemos).forEach((row) => {
+    if (!row || typeof row !== "object") return;
+    const rDate = normDateISO(row["Exam Date"] ?? row.examDate ?? row.date ?? row.Date ?? "");
+    const rShift = normShift(row.Shift ?? row.shift ?? "Morning");
+    if (rDate !== targetDate || rShift.toLowerCase() !== targetShift.toLowerCase()) return;
+
+    const code = cleanCode(row["Paper Code"] ?? row.paperCode ?? row.code ?? "");
+    const roll = String(row["Roll Number"] ?? row.rollNumber ?? row.roll ?? "").trim();
+    if (!roll) return;
+
+    const attRaw = String(row.Attendance ?? row.attendance ?? row.status ?? "P").trim().toUpperCase();
+    const isAbsent = attRaw === "A" || attRaw === "ABSENT";
+    const isStray = isTruthy(row["Stray Case"] ?? row.strayCase ?? row.stray);
+    const isUmc = isTruthy(row.UMC ?? row.umc);
+    const extraSheet = !isAbsent && isUmc && isTruthy(row["Extra Sheet"] ?? row.extraSheet);
+
+    items.push({
+      roll,
+      code,
+      name: String(row["Student Name"] ?? row.studentName ?? row.name ?? "").trim(),
+      course: String(row["Class / Course"] ?? row.course ?? "").trim(),
+      subject: String(row["Subject Name"] ?? row.subject ?? "").trim(),
+      present: !isAbsent,
+      absent: isAbsent,
+      stray: isStray,
+      umc: isUmc,
+      extraSheet
+    });
+
+    if (isAbsent) absentRolls.push(roll);
+    if (isStray) strayRolls.push(roll);
+    if (isUmc) umcRolls.push(roll);
+    if (!updatedAt && (row["Updated At"] || row.updatedAt)) {
+      updatedAt = String(row["Updated At"] || row.updatedAt);
+    }
+  });
+
+  if (!items.length) return null;
   return {
-    _key: String(key || fk),
-    _frameKey: fk.toLowerCase(),
-    username: raw.username ?? raw.Username ?? "",
-    date: dt,
-    shift: sh,
-    total: Number(raw.total ?? raw.Total ?? items.length ?? 0) || 0,
-    presentCount: Number(raw.presentCount ?? raw.Present ?? 0) || 0,
-    absentCount: Number(raw.absentCount ?? raw.Absent ?? 0) || 0,
-    strayCount: Number(raw.strayCount ?? raw.Stray ?? 0) || 0,
-    umcCount: Number(raw.umcCount ?? raw.UMC ?? 0) || 0,
-    extraCopiesTotal: Number(raw.extraCopiesTotal ?? raw.extraCopies ?? 0) || 0,
-    absentRolls: parseRollList(raw.absentRolls ?? raw.AbsentRolls ?? raw.absent),
-    strayRolls: parseRollList(raw.strayRolls ?? raw.StrayRolls ?? raw.stray),
-    umcRolls: parseRollList(raw.umcRolls ?? raw.UMCRolls ?? raw.umc),
-    codeLocks: raw.codeLocks && typeof raw.codeLocks === "object" ? raw.codeLocks : {},
+    kind: "flat",
+    username: userKeyFromRow(items),
+    date: targetDate,
+    shift: targetShift,
+    codeLocks: {},
+    absentRolls,
+    strayRolls,
+    umcRolls,
     items,
-    updatedAt: raw.updatedAt ?? raw.UpdatedAt ?? ""
+    updatedAt
   };
+}
+
+function userKeyFromRow() {
+  return "pawan";
 }
 
 export function mountMemoBoard(container, { username, frame, onCounts }) {
@@ -110,6 +166,7 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
   let activeShift = normShift(frame?.shift || "Morning");
   let isLocked = false;
   let lastLocksRaw = null;
+  let rawMemosCache = {};
   let loadSeq = 0;
 
   let dayStudents = [];
@@ -118,7 +175,6 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
   let selectedQpid = "ALL";
   let codeLocksMap = {};
   let savedCodesSet = new Set();
-  let memoHistory = [];
   let activeSavedMemo = null;
 
   let unsubLocks = null;
@@ -201,11 +257,6 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
     </div>
 
     <div class="memo-preview-wrap" id="memoPreviewArea"></div>
-
-    <div class="subbox" style="margin-top:14px;">
-      <strong style="display:block;margin-bottom:6px;">Saved Memos History (Old &amp; Current Dates)</strong>
-      <div id="memoHistoryBox"><small>Loading saved memos...</small></div>
-    </div>
   `;
 
   const setErr = (m) => { container.querySelector("#memoErr").textContent = m || ""; if (m) container.querySelector("#memoOk").textContent = ""; };
@@ -286,20 +337,27 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
     if (!rec) return;
 
     const byRollCode = new Map();
+    const byRollDigits = new Map();
     (rec.items || []).forEach((it) => {
       if (!it) return;
       const c = cleanCode(it.code || it.paperCode);
       const r = String(it.roll || "").trim();
       if (c) savedCodesSet.add(c);
       byRollCode.set(`${r}__${c}`, it);
+      byRollDigits.set(`${normRollDigits(r)}__${c}`, it);
     });
 
-    const absSet = new Set(rec.absentRolls || []);
-    const straySet = new Set(rec.strayRolls || []);
-    const umcSet = new Set(rec.umcRolls || []);
+    const absSet = new Set((rec.absentRolls || []).map(normRollDigits));
+    const straySet = new Set((rec.strayRolls || []).map(normRollDigits));
+    const umcSet = new Set((rec.umcRolls || []).map(normRollDigits));
 
     rosterRows.forEach((row) => {
-      const hit = byRollCode.get(`${row.roll}__${row.code}`);
+      const rDigits = normRollDigits(row.roll);
+      const hit =
+        byRollCode.get(`${row.roll}__${row.code}`) ||
+        byRollDigits.get(`${rDigits}__${row.code}`) ||
+        null;
+
       if (hit) {
         const isAbs = Boolean(hit.absent) || hit.present === false;
         row.absent = isAbs;
@@ -308,11 +366,11 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
         row.umc = Boolean(hit.umc);
         row.extraSheet = !isAbs && row.umc && Boolean(hit.extraSheet);
       } else if (absSet.size || straySet.size || umcSet.size) {
-        const isAbs = absSet.has(row.roll);
+        const isAbs = absSet.has(rDigits);
         row.absent = isAbs;
         row.present = !isAbs;
-        row.stray = straySet.has(row.roll);
-        row.umc = umcSet.has(row.roll);
+        row.stray = straySet.has(rDigits);
+        row.umc = umcSet.has(rDigits);
         row.extraSheet = !isAbs && row.umc;
       }
     });
@@ -342,7 +400,7 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
     if (activeSavedMemo || savedCodesSet.size > 0) {
       banner.classList.remove("hidden");
       container.querySelector("#memoExistingText").textContent =
-        `Saved Memo loaded for ${fmtDate(activeDate)} (${activeShift}) • QPIDs: ${savedCodesSet.size}`;
+        `Saved Memo loaded for ${fmtDate(activeDate)} (${activeShift}) • Absent: ${st.absent} | UMC: ${st.umc} | Stray: ${st.stray}`;
       container.querySelector("#memoSaveBadge").textContent = isLocked ? "Saved & Locked" : "Saved in RTDB";
     } else {
       banner.classList.add("hidden");
@@ -638,29 +696,12 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
       }
     });
 
-    // Proforma included for EVERY shift (single or multiple codes)
     htmlOut += buildProformaHtml();
     return htmlOut;
   }
 
   function renderPreview() {
     container.querySelector("#memoPreviewArea").innerHTML = rosterRows.length ? buildMemosAndProformaHtml() : "";
-  }
-
-  function renderHistory() {
-    const box = container.querySelector("#memoHistoryBox");
-    if (!memoHistory.length) { box.innerHTML = `<small>No saved memos found.</small>`; return; }
-    const sorted = [...memoHistory].sort((a, b) => String(b._key).localeCompare(String(a._key)));
-    box.innerHTML = `<table><thead><tr><th>Frame</th><th>Date</th><th>Shift</th><th>Present</th><th>Absent</th><th>Stray</th><th>UMC</th><th>Action</th></tr></thead><tbody>${
-      sorted.map((m, i) => `<tr><td><b>${esc(m._key)}</b></td><td>${esc(fmtDate(m.date))}</td><td>${esc(m.shift)}</td><td>${m.presentCount}</td><td>${m.absentCount}</td><td>${m.strayCount}</td><td>${m.umcCount}</td><td><button type="button" class="ghost memo-open" data-i="${i}">Open</button></td></tr>`).join("")
-    }</tbody></table>`;
-    box.querySelectorAll(".memo-open").forEach((b) => b.addEventListener("click", () => {
-      const m = sorted[Number(b.dataset.i)];
-      if (!m?.date) return;
-      activeDate = normDateISO(m.date) || activeDate;
-      activeShift = normShift(m.shift || "Morning");
-      loadFrameData();
-    }));
   }
 
   async function saveMemoToRTDB(targetCode = null, silent = false) {
@@ -693,7 +734,7 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
     };
 
     await set(ref(rtdb, `centers/${code}/memos/${fk}`), payload);
-    activeSavedMemo = normalizeMemoRecord(fk, payload);
+    activeSavedMemo = payload;
     renderCounts();
     renderCodeCards();
     if (!silent) setOk(`Memo saved (${st.present} P, ${st.absent} A, ${st.stray} Stray, ${st.umc} UMC, ${st.extraSheet} Extra).`);
@@ -733,9 +774,8 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
       seatingRecords = saved.records || [];
 
       rosterRows = buildBaseRoster(dayStudents, seatingRecords);
-      const fk = makeFrameKey(activeDate, activeShift).toLowerCase();
-      const matched = memoHistory.find((m) => m._frameKey === fk || String(m._key).toLowerCase() === fk);
-      applySavedMemo(matched || null);
+      const matched = collectFlatMemoRowsForFrame(rawMemosCache, activeDate, activeShift);
+      applySavedMemo(matched);
 
       await syncLocks();
       renderCodeCards();
@@ -820,12 +860,9 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
     if (destroyed || !code) return;
     unsubMemos = onValue(ref(rtdb, `centers/${code}/memos`), (snap) => {
       if (destroyed) return;
-      const val = snap.exists() ? snap.val() : {};
-      memoHistory = Object.entries(val || {}).map(([k, v]) => normalizeMemoRecord(k, v)).filter(Boolean);
-      renderHistory();
-      const fk = makeFrameKey(activeDate, activeShift).toLowerCase();
-      const matched = memoHistory.find((m) => m._frameKey === fk || String(m._key).toLowerCase() === fk);
-      if (matched && rosterRows.length) {
+      rawMemosCache = snap.exists() ? (snap.val() || {}) : {};
+      if (rosterRows.length) {
+        const matched = collectFlatMemoRowsForFrame(rawMemosCache, activeDate, activeShift);
         applySavedMemo(matched);
         renderCodeCards(); renderTable(); renderPreview();
       }
