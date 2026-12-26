@@ -1,22 +1,24 @@
+import { ref, get } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { rtdb } from "../config/firebase-config.js";
 import {
-  subscribeCenterSection,
-  getMyCentreCode
+  getMyCentreCode,
+  getMyUsername,
+  normDateISO,
+  normShift,
+  normUser
 } from "./center-db.service.js";
-import { normShift } from "./master-control.service.js";
-import { normalizeDateISO } from "./seating.service.js";
-import { listStaffMasterRecords } from "./duty.service.js";
 
-function toList(obj = {}) {
-  return Object.entries(obj || {}).map(([id, data]) => ({
-    id,
-    ...(typeof data === "object" && data !== null ? data : { value: data })
-  }));
+function userMatches(rowUser, targetUser) {
+  const r = normUser(rowUser);
+  const t = normUser(targetUser);
+  if (!t || !r || r === "undefined") return true;
+  return r === t;
 }
 
-export function isSundayDateISO(isoDate) {
+export function isSundayISO(isoDate) {
   const p = String(isoDate || "").split("-");
   if (p.length !== 3) return false;
-  const dt = new Date(parseInt(p[0], 10), parseInt(p[1], 10) - 1, parseInt(p[2], 10));
+  const dt = new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
   return dt.getDay() === 0;
 }
 
@@ -26,17 +28,17 @@ export function numberToIndianWords(num) {
   const ones = ["", "ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE", "TEN",
     "ELEVEN", "TWELVE", "THIRTEEN", "FOURTEEN", "FIFTEEN", "SIXTEEN", "SEVENTEEN", "EIGHTEEN", "NINETEEN"];
   const tens = ["", "", "TWENTY", "THIRTY", "FORTY", "FIFTY", "SIXTY", "SEVENTY", "EIGHTY", "NINETY"];
-  const twoDigits = (x) => (x < 20 ? ones[x] : tens[Math.floor(x / 10)] + (x % 10 ? " " + ones[x % 10] : ""));
-  const threeDigits = (x) => (x < 100 ? twoDigits(x) : ones[Math.floor(x / 100)] + " HUNDRED" + (x % 100 ? " " + twoDigits(x % 100) : ""));
-  let str = "";
+  const two = (x) => (x < 20 ? ones[x] : tens[Math.floor(x / 10)] + (x % 10 ? " " + ones[x % 10] : ""));
+  const three = (x) => (x < 100 ? two(x) : ones[Math.floor(x / 100)] + " HUNDRED" + (x % 100 ? " " + two(x % 100) : ""));
+  let out = "";
   const crore = Math.floor(n / 10000000); n %= 10000000;
   const lakh = Math.floor(n / 100000); n %= 100000;
   const thousand = Math.floor(n / 1000); n %= 1000;
-  if (crore > 0) str += threeDigits(crore) + " CRORE ";
-  if (lakh > 0) str += twoDigits(lakh) + " LAKH ";
-  if (thousand > 0) str += twoDigits(thousand) + " THOUSAND ";
-  if (n > 0) str += threeDigits(n);
-  return str.trim() + " ONLY";
+  if (crore) out += three(crore) + " CRORE ";
+  if (lakh) out += two(lakh) + " LAKH ";
+  if (thousand) out += two(thousand) + " THOUSAND ";
+  if (n) out += three(n);
+  return out.trim() + " ONLY";
 }
 
 export function getStandardMduRate(roleStr) {
@@ -45,18 +47,17 @@ export function getStandardMduRate(roleStr) {
   if (r.includes("center superintendent") || r.includes("centre superintendent") || r.includes("centre supdt")) return 250;
   if (r.includes("deputy superintendent") || r.includes("dy. supdt")) return 200;
   if (r.includes("assistant") || r.includes("asstt")) return 175;
-  if (r.includes("chief clerk") || r.includes("clerk-in-chief")) return 160;
-  if (r.includes("clerk")) return 160;
+  if (r.includes("chief clerk") || r.includes("clerk-in-chief") || r.includes("clerk")) return 160;
   if (r.includes("daftri") || r.includes("daftari") || r.includes("water") || r.includes("sweeper") || r.includes("chowkidar")) return 130;
   return 175;
 }
 
-export function isTeachingRoleForBill(roleStr) {
+function isTeachingRole(roleStr) {
   const r = String(roleStr || "").toLowerCase();
   return r.includes("superintendent") || r.includes("supdt") || r.includes("assistant");
 }
 
-function normalizeCat2RoleLabel(roleStr) {
+function normalizeCat2Role(roleStr) {
   const r = String(roleStr || "").trim();
   const low = r.toLowerCase();
   if (low.includes("center superintendent") || low.includes("centre superintendent") || low.includes("centre supdt")) return "Centre Supdt.";
@@ -70,127 +71,158 @@ function normalizeCat2RoleLabel(roleStr) {
   return r.toUpperCase();
 }
 
-function collectAllDutyRecords(dutyRoot, legacyDutyState, fromISO, toISO) {
-  const out = [];
-  const seen = new Set();
+export async function loadBillingDatesAndStaff({ username, fromDate, toDate } = {}) {
+  const code = await getMyCentreCode();
+  const tUser = username || getMyUsername();
+  const fStr = normDateISO(fromDate);
+  const tStr = normDateISO(toDate);
 
-  const pushRec = (raw, fallbackDate, fallbackShift) => {
-    if (!raw || typeof raw !== "object") return;
-    const dStr = normalizeDateISO(raw.date ?? raw.Date ?? raw["Exam Date"] ?? fallbackDate ?? "");
-    if (!dStr) return;
-    if (fromISO && dStr < fromISO) return;
-    if (toISO && dStr > toISO) return;
-    const sNorm = normShift(raw.shift ?? raw.Shift ?? fallbackShift ?? "Morning");
-    const name = String(raw.staffName ?? raw.StaffName ?? raw.Name ?? raw.name ?? "").trim();
-    if (!name) return;
-    const role = String(raw.effectiveRole ?? raw.EffectiveRole ?? raw.role ?? raw.Role ?? raw.BaseDesignation ?? "Assistant").trim();
-    const room = String(raw.room ?? raw.RoomAssigned ?? raw.RoomNo ?? "").trim();
-    const seats = Number(raw.seats ?? raw.ShiftStrength ?? raw.Strength ?? 0) || 0;
-    const key = `${dStr}|${sNorm}|${name.toLowerCase()}|${role.toLowerCase()}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push({ date: dStr, shift: sNorm, name, role, room, seats });
+  const [dutySnap, staffSnap] = await Promise.all([
+    get(ref(rtdb, `centers/${code}/duty`)).catch(() => null),
+    get(ref(rtdb, `centers/${code}/staff`)).catch(() => null)
+  ]);
+
+  const datesMap = new Map();
+  const csMap = new Map();
+  const clerkMap = new Map();
+  const allStaffMap = new Map();
+
+  const addUnique = (mp, name) => {
+    const clean = String(name || "").trim();
+    if (clean && !mp.has(clean.toLowerCase())) mp.set(clean.toLowerCase(), clean);
   };
 
-  if (dutyRoot && typeof dutyRoot === "object") {
-    Object.entries(dutyRoot).forEach(([fk, node]) => {
-      if (!node || typeof node !== "object") return;
-      const parts = String(fk).split("_");
-      const fDate = parts[0] || "";
-      const fShift = parts[1] || "Morning";
-      Object.values(node).forEach((row) => pushRec(row, fDate, fShift));
+  const dutyRaw = dutySnap?.exists() ? dutySnap.val() || {} : {};
+  Object.entries(dutyRaw).forEach(([fk, node]) => {
+    if (!node || typeof node !== "object") return;
+    if (!userMatches(node.username ?? node.Username ?? "", tUser)) return;
+    const dStr = normDateISO(node.date ?? String(fk).split("_")[0]);
+    if (!dStr) return;
+    if (fStr && dStr < fStr) return;
+    if (tStr && dStr > tStr) return;
+
+    const assigns = node.assignments || {};
+    Object.entries(assigns).forEach(([staffName, item]) => {
+      const clean = String(staffName || "").trim();
+      if (!clean) return;
+      const cur = datesMap.get(dStr) || { date: dStr, isSunday: isSundayISO(dStr), staffCount: 0 };
+      cur.staffCount += 1;
+      datesMap.set(dStr, cur);
+
+      addUnique(allStaffMap, clean);
+      const eff = String(item?.role || "").toLowerCase();
+      const base = String(item?.baseDesig || "").toLowerCase();
+      if (eff.includes("centre supdt") || eff.includes("center superintendent") || base.includes("centre superintendent")) addUnique(csMap, clean);
+      if (eff.includes("clerk") || base.includes("clerk")) addUnique(clerkMap, clean);
     });
-  }
+  });
 
-  if (legacyDutyState && typeof legacyDutyState === "object") {
-    Object.values(legacyDutyState).forEach((row) => pushRec(row, "", "Morning"));
-  }
+  const staffRaw = staffSnap?.exists() ? Object.values(staffSnap.val() || {}) : [];
+  staffRaw.forEach((s) => {
+    if (!s || typeof s !== "object") return;
+    if (!userMatches(s.username ?? s.Username ?? "", tUser)) return;
+    const name = String(s.Name ?? s.name ?? "").trim();
+    const desig = String(s.Designation ?? s.designation ?? "").toLowerCase();
+    if (!name) return;
+    addUnique(allStaffMap, name);
+    if (desig.includes("centre supdt") || desig.includes("center superintendent")) addUnique(csMap, name);
+    if (desig.includes("clerk")) addUnique(clerkMap, name);
+  });
 
-  return out;
+  const sortMap = (mp) => [...mp.values()].sort((a, b) => a.localeCompare(b));
+  return {
+    dates: [...datesMap.keys()].sort().map((k) => datesMap.get(k)),
+    centreSupdts: sortMap(csMap),
+    centreClerks: sortMap(clerkMap),
+    allStaff: sortMap(allStaffMap)
+  };
 }
 
-export function computeBillingBundle({
-  dutyRecords = [],
-  staffMaster = [],
-  fromDate = "",
-  toDate = "",
-  teachingDoubleDates = [],
-  nonTeachingDoubleDates = [],
-  includeOpeningClosing = true,
-  openingCsName = "__AUTO__",
-  closingCsName = "__AUTO__",
-  openingClerkName = "__AUTO__",
-  closingClerkName = "__AUTO__",
-  seatingTypist = "Centre Clerk"
-}) {
-  const fISO = normalizeDateISO(fromDate);
-  const tISO = normalizeDateISO(toDate);
-  const teachDoubleSet = new Set(teachingDoubleDates.map(normalizeDateISO).filter(Boolean));
-  const nonTeachDoubleSet = new Set(nonTeachingDoubleDates.map(normalizeDateISO).filter(Boolean));
+export async function generateAllCategoryBills(params) {
+  const code = await getMyCentreCode();
+  const tUser = params.username || getMyUsername();
+  const fromDate = normDateISO(params.fromDate);
+  const toDate = normDateISO(params.toDate);
+  const teachDoubleSet = new Set((params.teachingDoubleDates || []).map(normDateISO));
+  const nonTeachDoubleSet = new Set((params.nonTeachingDoubleDates || []).map(normDateISO));
+  const includeOC = params.includeOpeningClosing !== false;
+  const openingCsName = String(params.openingCsName || "__AUTO__").trim();
+  const closingCsName = String(params.closingCsName || "__AUTO__").trim();
+  const openingClerkName = String(params.openingClerkName || "__AUTO__").trim();
+  const closingClerkName = String(params.closingClerkName || "__AUTO__").trim();
 
-  const benByName = {};
-  (staffMaster || []).forEach((s) => {
-    if (s?.name) benByName[s.name.toLowerCase()] = String(s.beneficiaryId || "").toUpperCase();
-  });
+  const dutySnap = await get(ref(rtdb, `centers/${code}/duty`)).catch(() => null);
+  const dutyRaw = dutySnap?.exists() ? dutySnap.val() || {} : {};
 
-  const allDatesSet = new Set();
-  const shiftStrengthMap = {};
-  const filtered = [];
+  const allDates = new Set();
+  const strengthMap = {};
+  const records = [];
 
-  (dutyRecords || []).forEach((rec) => {
-    const dStr = normalizeDateISO(rec.date);
+  Object.entries(dutyRaw).forEach(([fk, node]) => {
+    if (!node || typeof node !== "object") return;
+    if (!userMatches(node.username ?? node.Username ?? "", tUser)) return;
+    const dStr = normDateISO(node.date ?? String(fk).split("_")[0]);
     if (!dStr) return;
-    if (fISO && dStr < fISO) return;
-    if (tISO && dStr > tISO) return;
-    allDatesSet.add(dStr);
-    const dsKey = `${dStr}||${rec.shift}`;
-    if ((rec.seats || 0) > (shiftStrengthMap[dsKey] || 0)) {
-      shiftStrengthMap[dsKey] = rec.seats || 0;
-    }
-    filtered.push(rec);
+    if (fromDate && dStr < fromDate) return;
+    if (toDate && dStr > toDate) return;
+    const sh = normShift(node.shift ?? String(fk).split("_").slice(1).join("_") ?? "Morning");
+    const sStr = Number(node.shiftStrength || 0);
+    allDates.add(dStr);
+    const dsKey = `${dStr}||${sh}`;
+    if (sStr > (strengthMap[dsKey] || 0)) strengthMap[dsKey] = sStr;
+
+    Object.entries(node.assignments || {}).forEach(([name, item]) => {
+      const clean = String(name || "").trim();
+      if (!clean) return;
+      records.push({
+        date: dStr,
+        shift: sh,
+        name: clean,
+        room: String(item?.room || "").trim(),
+        role: String(item?.role || "Assistant").trim(),
+        baseDesig: String(item?.baseDesig || item?.role || "Assistant").trim()
+      });
+    });
   });
 
-  const sortedDates = [...allDatesSet].sort();
+  if (!records.length) {
+    return { success: false, msg: "Chuni hui date range mein koi saved duty nahi mili." };
+  }
+
+  const sortedDates = [...allDates].sort();
   const cat1Map = {};
   const cat2Map = {};
   const cat3Map = {};
-  const personConvClaimed = {};
+  const convClaimed = {};
 
-  filtered.forEach((rec) => {
-    const rLow = String(rec.role || "").toLowerCase();
-    const isTeachDbl = teachDoubleSet.has(rec.date);
-    const isNonTeachDbl = nonTeachDoubleSet.has(rec.date);
+  records.forEach((rec) => {
+    const rLow = rec.role.toLowerCase();
+    const isTD = teachDoubleSet.has(rec.date);
+    const isNTD = nonTeachDoubleSet.has(rec.date);
 
     if (rLow.includes("supdt.-in-chief") || rLow.includes("chief superintendent")) {
       if (!cat1Map[rec.name]) cat1Map[rec.name] = { name: rec.name, role: "Supdt.-in-Chief", rate: 250, byDate: {} };
       if (!cat1Map[rec.name].byDate[rec.date]) cat1Map[rec.name].byDate[rec.date] = { morning: null, evening: null };
-      cat1Map[rec.name].byDate[rec.date][rec.shift.toLowerCase()] = { isDouble: isTeachDbl };
+      cat1Map[rec.name].byDate[rec.date][rec.shift.toLowerCase()] = { isDouble: isTD };
     } else if (rLow.includes("chief clerk") || rLow.includes("clerk-in-chief")) {
       if (!cat3Map[rec.name]) cat3Map[rec.name] = { name: rec.name, role: "Clerk-in-Chief", rate: 160, byDate: {} };
       if (!cat3Map[rec.name].byDate[rec.date]) cat3Map[rec.name].byDate[rec.date] = { morning: null, evening: null };
-      cat3Map[rec.name].byDate[rec.date][rec.shift.toLowerCase()] = { isDouble: isNonTeachDbl };
+      cat3Map[rec.name].byDate[rec.date][rec.shift.toLowerCase()] = { isDouble: isNTD };
     } else {
-      const dispRole = normalizeCat2RoleLabel(rec.role);
+      const dispRole = normalizeCat2Role(rec.role);
       const rate = getStandardMduRate(dispRole);
-      const teach = isTeachingRoleForBill(dispRole);
-      const isDouble = teach ? isTeachDbl : isNonTeachDbl;
+      const teach = isTeachingRole(dispRole);
+      const isDouble = teach ? isTD : isNTD;
       const key = `${rec.name.toLowerCase()}||${dispRole}`;
       if (!cat2Map[key]) {
-        cat2Map[key] = {
-          name: rec.name, role: dispRole, rate, isTeaching: teach,
-          morningMarks: {}, eveningMarks: {}, conveyanceDays: {}
-        };
+        cat2Map[key] = { name: rec.name, role: dispRole, rate, isTeaching: teach, morningMarks: {}, eveningMarks: {}, conveyanceDays: {} };
       }
       if (rec.shift === "Morning") cat2Map[key].morningMarks[rec.date] = { present: true, isDouble };
       else cat2Map[key].eveningMarks[rec.date] = { present: true, isDouble };
-
       if (isDouble) {
         const pLow = rec.name.toLowerCase();
-        if (!personConvClaimed[pLow]) personConvClaimed[pLow] = new Set();
-        if (!personConvClaimed[pLow].has(rec.date)) {
-          personConvClaimed[pLow].add(rec.date);
-          cat2Map[key].conveyanceDays[rec.date] = true;
-        }
+        convClaimed[pLow] = convClaimed[pLow] || {};
+        if (!convClaimed[pLow][rec.date]) { convClaimed[pLow][rec.date] = true; cat2Map[key].conveyanceDays[rec.date] = true; }
       }
     }
   });
@@ -199,121 +231,128 @@ export function computeBillingBundle({
     if (!personName || personName === "__AUTO__" || personName === "__NONE__") return;
     const key = `${personName.toLowerCase()}||${dispRole}`;
     if (!cat2Map[key]) {
-      cat2Map[key] = {
-        name: personName, role: dispRole, rate: getStandardMduRate(dispRole),
-        isTeaching: isTeachingRoleForBill(dispRole), morningMarks: {}, eveningMarks: {}, conveyanceDays: {}
-      };
+      cat2Map[key] = { name: personName, role: dispRole, rate: getStandardMduRate(dispRole), isTeaching: isTeachingRole(dispRole), morningMarks: {}, eveningMarks: {}, conveyanceDays: {} };
     }
   };
-  if (includeOpeningClosing) {
+  if (includeOC) {
     ensureCat2(openingCsName, "Centre Supdt.");
     ensureCat2(closingCsName, "Centre Supdt.");
     ensureCat2(openingClerkName, "CENTRE CLERK");
     ensureCat2(closingClerkName, "CENTRE CLERK");
   }
 
-  const buildSingleCat = (mapObj) => Object.values(mapObj).map((obj) => {
-    let singleDuties = 0, doubleDuties = 0;
+  const buildCat13 = (mp) => Object.values(mp).map((obj) => {
+    let single = 0, dbl = 0;
     const rows = [];
     sortedDates.forEach((dt) => {
-      const entry = obj.byDate[dt];
-      if (!entry || (!entry.morning && !entry.evening)) return;
-      if (entry.morning) { singleDuties++; if (entry.morning.isDouble) doubleDuties++; }
-      if (entry.evening) { singleDuties++; if (entry.evening.isDouble) doubleDuties++; }
-      rows.push({ date: dt, morning: entry.morning, evening: entry.evening });
+      const e = obj.byDate[dt];
+      if (!e || (!e.morning && !e.evening)) return;
+      if (e.morning) { single++; if (e.morning.isDouble) dbl++; }
+      if (e.evening) { single++; if (e.evening.isDouble) dbl++; }
+      rows.push({ date: dt, morning: e.morning ? { present: true, isDouble: e.morning.isDouble } : null, evening: e.evening ? { present: true, isDouble: e.evening.isDouble } : null });
     });
-    const totalDuties = singleDuties + doubleDuties;
+    const totalDuties = single + dbl;
     const amount = totalDuties * obj.rate;
-    return { ...obj, rows, singleDuties, doubleDuties, totalDuties, amount, amountWords: numberToIndianWords(amount) };
+    return { name: obj.name, role: obj.role, rate: obj.rate, rows, singleDuties: single, doubleDuties: dbl, totalDuties, amount, amountWords: numberToIndianWords(amount) };
   });
 
-  const roleOrder = { "Centre Supdt.": 1, "Dy. Supdt": 2, "ASSISTANT": 3, "CENTRE CLERK": 4, "DAFTRI": 5, "WATER MAN": 6, "CHOWKIDAR": 7, "SWEEPER": 8 };
-  const cat2Entries = Object.values(cat2Map).sort((a, b) => ((roleOrder[a.role] || 99) - (roleOrder[b.role] || 99)) || a.name.localeCompare(b.name));
+  const roleOrder = { "Centre Supdt.": 1, "Dy. Supdt": 2, ASSISTANT: 3, "CENTRE CLERK": 4, DAFTRI: 5, "WATER MAN": 6, CHOWKIDAR: 7, SWEEPER: 8 };
+  const cat2Entries = Object.values(cat2Map).sort((a, b) => (roleOrder[a.role] || 99) - (roleOrder[b.role] || 99) || a.name.localeCompare(b.name));
 
-  let autoOpenCs = false, autoCloseCs = false, autoOpenClk = false, autoCloseClk = false;
-  let cat2GrandTotal = 0;
-  const cat2Rows = cat2Entries.map((item, idx) => {
-    let hasOpening = false, hasClosing = false;
+  let autoOC = false, autoCC = false, autoOK = false, autoCK = false;
+  let cat2Total = 0;
+  const cat2Rows = cat2Entries.map((item, i) => {
+    let hasOpen = false, hasClose = false;
     const low = item.name.toLowerCase();
-    if (includeOpeningClosing) {
+    if (includeOC) {
       if (item.role === "Centre Supdt.") {
-        if (openingCsName === "__AUTO__") { if (!autoOpenCs) { hasOpening = true; autoOpenCs = true; } }
-        else if (openingCsName !== "__NONE__" && low === openingCsName.toLowerCase()) hasOpening = true;
-        if (closingCsName === "__AUTO__") { if (!autoCloseCs) { hasClosing = true; autoCloseCs = true; } }
-        else if (closingCsName !== "__NONE__" && low === closingCsName.toLowerCase()) hasClosing = true;
+        if (openingCsName === "__AUTO__" && !autoOC) { hasOpen = true; autoOC = true; }
+        else if (openingCsName !== "__NONE__" && low === openingCsName.toLowerCase()) hasOpen = true;
+        if (closingCsName === "__AUTO__" && !autoCC) { hasClose = true; autoCC = true; }
+        else if (closingCsName !== "__NONE__" && low === closingCsName.toLowerCase()) hasClose = true;
       } else if (item.role === "CENTRE CLERK") {
-        if (openingClerkName === "__AUTO__") { if (!autoOpenClk) { hasOpening = true; autoOpenClk = true; } }
-        else if (openingClerkName !== "__NONE__" && low === openingClerkName.toLowerCase()) hasOpening = true;
-        if (closingClerkName === "__AUTO__") { if (!autoCloseClk) { hasClosing = true; autoCloseClk = true; } }
-        else if (closingClerkName !== "__NONE__" && low === closingClerkName.toLowerCase()) hasClosing = true;
+        if (openingClerkName === "__AUTO__" && !autoOK) { hasOpen = true; autoOK = true; }
+        else if (openingClerkName !== "__NONE__" && low === openingClerkName.toLowerCase()) hasOpen = true;
+        if (closingClerkName === "__AUTO__" && !autoCK) { hasClose = true; autoCK = true; }
+        else if (closingClerkName !== "__NONE__" && low === closingClerkName.toLowerCase()) hasClose = true;
       }
     }
-    let mSingle = 0, mDouble = 0, eSingle = 0, eDouble = 0;
+    let mS = 0, mD = 0, eS = 0, eD = 0;
     sortedDates.forEach((dt) => {
-      if (item.morningMarks[dt]?.present) { mSingle++; if (item.morningMarks[dt].isDouble) mDouble++; }
-      if (item.eveningMarks[dt]?.present) { eSingle++; if (item.eveningMarks[dt].isDouble) eDouble++; }
+      if (item.morningMarks[dt]?.present) { mS++; if (item.morningMarks[dt].isDouble) mD++; }
+      if (item.eveningMarks[dt]?.present) { eS++; if (item.eveningMarks[dt].isDouble) eD++; }
     });
-    if (hasOpening) eSingle++;
-    if (hasClosing) eSingle++;
-    const mGrand = mSingle + mDouble;
-    const eGrand = eSingle + eDouble;
-    const totalDuties = mGrand + eGrand;
-    const localConveyance = Object.keys(item.conveyanceDays).length * 50;
-    const netPayable = (totalDuties * item.rate) + localConveyance;
-    cat2GrandTotal += netPayable;
-    return {
-      srNo: idx + 1, name: item.name, role: item.role, rate: item.rate,
-      hasOpening, hasClosing, morningMarks: item.morningMarks, eveningMarks: item.eveningMarks,
-      mSingle, mDouble, mGrand, eSingle, eDouble, eGrand, totalDuties, localConveyance, netPayable
-    };
+    if (hasOpen) eS++;
+    if (hasClose) eS++;
+    const mG = mS + mD, eG = eS + eD, totalDuties = mG + eG;
+    const conv = Object.keys(item.conveyanceDays).length * 50;
+    const netPayable = totalDuties * item.rate + conv;
+    cat2Total += netPayable;
+    return { srNo: i + 1, name: item.name, role: item.role, rate: item.rate, hasOpening: hasOpen, hasClosing: hasClose, morningMarks: item.morningMarks, eveningMarks: item.eveningMarks, mSingle: mS, mDouble: mD, mGrand: mG, eSingle: eS, eDouble: eD, eGrand: eG, totalDuties, localConveyance: conv, netPayable };
   });
 
-  const seatingRows = [];
-  let seatingGrandTotal = 0;
+  let seatingTotal = 0;
+  const seatingRows = sortedDates.map((dt) => {
+    const mStr = strengthMap[`${dt}||Morning`] || 0;
+    const eStr = strengthMap[`${dt}||Evening`] || 0;
+    const mAmt = mStr > 0 ? (mStr > 200 ? 50 : 30) : 0;
+    const eAmt = eStr > 0 ? (eStr > 200 ? 50 : 30) : 0;
+    const tot = mAmt + eAmt;
+    seatingTotal += tot;
+    return { date: dt, mStrength: mStr, eStrength: eStr, mAmount: mAmt, eAmount: eAmt, totalAmount: tot };
+  });
+
   const dateShiftStrengths = {};
   sortedDates.forEach((dt) => {
-    const mStrength = shiftStrengthMap[`${dt}||Morning`] || 0;
-    const eStrength = shiftStrengthMap[`${dt}||Evening`] || 0;
-    const mAmount = mStrength > 0 ? (mStrength > 200 ? 50 : 30) : 0;
-    const eAmount = eStrength > 0 ? (eStrength > 200 ? 50 : 30) : 0;
-    const totalAmount = mAmount + eAmount;
-    seatingGrandTotal += totalAmount;
-    seatingRows.push({ date: dt, mStrength, eStrength, mAmount, eAmount, totalAmount });
-    dateShiftStrengths[dt] = { morning: mStrength, evening: eStrength };
+    dateShiftStrengths[dt] = { morning: strengthMap[`${dt}||Morning`] || 0, evening: strengthMap[`${dt}||Evening`] || 0 };
   });
 
-  const cat1 = buildSingleCat(cat1Map);
-  const cat3 = buildSingleCat(cat3Map);
-
-  const benRows = [];
-  let benTotal = 0;
-  cat1.forEach((p) => { benRows.push({ name: p.name, designation: "Supdt in Centre", amount: p.amount, beneficiaryId: benByName[p.name.toLowerCase()] || "" }); benTotal += p.amount; });
-  cat2Rows.forEach((r) => { benRows.push({ name: r.name, designation: r.role, amount: r.netPayable, beneficiaryId: benByName[r.name.toLowerCase()] || "" }); benTotal += r.netPayable; });
-  cat3.forEach((p) => { benRows.push({ name: p.name, designation: "Clerk-in-Chief", amount: p.amount, beneficiaryId: benByName[p.name.toLowerCase()] || "" }); benTotal += p.amount; });
-  if (seatingGrandTotal > 0) {
-    benRows.push({ name: seatingTypist || "Centre Clerk", designation: "Seating Plan", amount: seatingGrandTotal, beneficiaryId: benByName[String(seatingTypist || "").toLowerCase()] || "" });
-    benTotal += seatingGrandTotal;
-  }
-
   return {
-    fromDate: fISO, toDate: tISO, dates: sortedDates, dateShiftStrengths,
-    category1: cat1,
-    category2: { rows: cat2Rows, grandTotal: cat2GrandTotal, grandTotalWords: numberToIndianWords(cat2GrandTotal) },
-    category3: cat3,
-    seatingBill: { rows: seatingRows, grandTotal: seatingGrandTotal, grandTotalWords: numberToIndianWords(seatingGrandTotal) },
-    beneficiarySummary: { rows: benRows, grandTotal: benTotal }
+    success: true,
+    fromDate,
+    toDate,
+    dates: sortedDates,
+    dateShiftStrengths,
+    category1: buildCat13(cat1Map),
+    category2: { rows: cat2Rows, grandTotal: cat2Total, grandTotalWords: numberToIndianWords(cat2Total) },
+    category3: buildCat13(cat3Map),
+    seatingBill: { rows: seatingRows, grandTotal: seatingTotal, grandTotalWords: numberToIndianWords(seatingTotal) }
   };
 }
 
-export function subscribeBillingDataSource(callback) {
-  let dutyRoot = null, legacyDutyState = null, rawStaff = null;
-  const emit = () => {
-    const staffMaster = listStaffMasterRecords(rawStaff);
-    const dutyRecords = collectAllDutyRecords(dutyRoot, legacyDutyState, "", "");
-    callback({ dutyRecords, staffMaster });
+export async function loadBeneficiarySummary(params) {
+  const bill = await generateAllCategoryBills(params);
+  if (!bill.success) return bill;
+  const code = await getMyCentreCode();
+  const tUser = params.username || getMyUsername();
+  const staffSnap = await get(ref(rtdb, `centers/${code}/staff`)).catch(() => null);
+  const benByName = {};
+  Object.values(staffSnap?.val() || {}).forEach((s) => {
+    if (!s || typeof s !== "object") return;
+    if (!userMatches(s.username ?? s.Username ?? "", tUser)) return;
+    const name = String(s.Name ?? s.name ?? "").trim();
+    const ben = String(s["Beneficiary ID"] ?? s.beneficiaryId ?? "").trim().toUpperCase();
+    if (name) benByName[name.toLowerCase()] = ben;
+  });
+
+  const rows = [];
+  const idToNames = {};
+  let grandTotal = 0;
+  const addRow = (name, designation, amount) => {
+    const ben = benByName[name.toLowerCase()] || "";
+    rows.push({ name, designation, amount, beneficiaryId: ben });
+    grandTotal += amount;
+    if (ben) { idToNames[ben] = idToNames[ben] || new Set(); idToNames[ben].add(name); }
   };
-  const u1 = subscribeCenterSection("dutyAssignments", (raw) => { dutyRoot = raw || null; emit(); });
-  const u2 = subscribeCenterSection("Duty_State_Store", (raw) => { legacyDutyState = raw || null; emit(); });
-  const u3 = subscribeCenterSection("staff", (raw) => { rawStaff = raw || null; emit(); });
-  return () => { u1?.(); u2?.(); u3?.(); };
+
+  (bill.category1 || []).forEach((p) => addRow(p.name, "Supdt in Centre", p.amount));
+  (bill.category2.rows || []).forEach((r) => addRow(r.name, r.role, r.netPayable));
+  (bill.category3 || []).forEach((p) => addRow(p.name, "Clerk-in-Chief", p.amount));
+  if (bill.seatingBill.grandTotal > 0) addRow(params.seatingTypist || "Seating Plan", "Seating Plan", bill.seatingBill.grandTotal);
+
+  const sharedIdWarnings = Object.entries(idToNames)
+    .filter(([, set]) => set.size > 1)
+    .map(([beneficiaryId, set]) => ({ beneficiaryId, names: [...set] }));
+
+  return { success: true, fromDate: bill.fromDate, toDate: bill.toDate, rows, grandTotal, sharedIdWarnings };
 }
