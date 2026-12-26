@@ -1,12 +1,4 @@
-import {
-  subscribeRoomsMaster,
-  subscribeShiftRoomOverrides,
-  saveMasterRoom,
-  saveShiftRoomOverride,
-  resetShiftRoomOverride,
-  normalizeRows,
-  rowsCapacity
-} from "../services/rooms.service.js";
+import { subscribeRoomsMaster } from "../services/rooms.service.js";
 import {
   subscribeStaff,
   saveStaff,
@@ -23,9 +15,6 @@ import {
   getStudentsPage,
   normalizeQpid
 } from "../services/master-control.service.js";
-import { getMyCentreCode, saveCenterRecord } from "../services/center-db.service.js";
-import { rtdb } from "../config/firebase-config.js";
-import { ref, remove } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
 function esc(v) {
   return String(v ?? "")
@@ -89,20 +78,18 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
   let activeDate = frame?.date || new Date().toISOString().slice(0, 10);
   let activeShift = frame?.shift || "Morning";
 
-  let masterRooms = [];
-  let shiftOverrides = {};
+  let masterRoomsCount = 0;
   let staffList = [];
   let schList = [];
   let frameLocks = {};
   let codeLocks = {};
-  let qpidMetaMap = {}; // QPID -> { className, subject } from Students data
+  let qpidMetaMap = {};
 
   let stPage = 1;
   let stPageSize = "50";
   let stQuery = "";
 
   let unsubRooms = null;
-  let unsubOverrides = null;
   let unsubStaff = null;
   let unsubSch = null;
   let unsubLocks = null;
@@ -129,44 +116,17 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     </div>
 
     <div class="subtabs">
-      <button type="button" class="subtab active" data-sub="rooms">Rooms & Shift Layout</button>
-      <button type="button" class="subtab" data-sub="staff">Staff & Ben ID</button>
+      <button type="button" class="subtab active" data-sub="staff">Staff &amp; Ben ID</button>
       <button type="button" class="subtab" data-sub="schedule">Exam Schedule</button>
-      <button type="button" class="subtab" data-sub="locks">Frame & Code Locks</button>
+      <button type="button" class="subtab" data-sub="locks">Frame &amp; Code Locks</button>
       <button type="button" class="subtab" data-sub="students">Students</button>
     </div>
 
     <div id="mcMsg" class="ok"></div>
     <div id="mcErr" class="err"></div>
 
-    <!-- ROOMS -->
-    <div class="subpane" data-pane="rooms">
-      <div class="subbox">
-        <div class="row">
-          <strong class="small">Override Frame:</strong>
-          <span class="badge badge-base" id="mcFrameLabel">${esc(activeDate)} (${esc(activeShift)})</span>
-          <select id="mcOvRoom"><option value="">Pick Room for Override</option></select>
-          <button type="button" id="mcResetOvBtn" class="warn">Reset Shift Override</button>
-        </div>
-      </div>
-      <form id="mcRoomForm" class="subbox">
-        <input id="mcRoomId" type="hidden" />
-        <div class="row" style="margin-bottom:8px;">
-          <input id="mcRoomName" placeholder="Room Identifier (e.g. 13)" required style="min-width:180px;" />
-          <label class="small fw-bold">Rows:
-            <input id="mcRowsCount" type="number" min="1" max="12" value="4" style="width:72px;" />
-          </label>
-          <button type="submit">Save Master Room</button>
-          <button type="button" id="mcSaveShiftBtn" class="secondary">Save for Date & Shift</button>
-          <button type="button" id="mcClearRoomBtn" class="ghost">Clear</button>
-        </div>
-        <div id="mcRowInputs" class="row"></div>
-      </form>
-      <div id="mcRoomsList"></div>
-    </div>
-
     <!-- STAFF -->
-    <div class="subpane hidden" data-pane="staff">
+    <div class="subpane" data-pane="staff">
       <form id="mcStaffForm" class="row" style="margin-bottom:8px;">
         <input id="mcStaffId" type="hidden" />
         <input id="mcStaffName" placeholder="Staff Member Name" required style="min-width:210px;" />
@@ -249,10 +209,9 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
   const showErr = (e) => { errEl.textContent = e?.message || String(e); msgEl.textContent = ""; };
 
   function pushCounts() {
-    onCounts?.({ rooms: masterRooms.length, staff: staffList.length, schedule: schList.length });
+    onCounts?.({ rooms: masterRoomsCount, staff: staffList.length, schedule: schList.length });
   }
 
-  // Build QPID -> { className, subject } lookup from Students data
   async function loadQpidMetaMap() {
     try {
       const data = await getStudentsPage({ page: 1, pageSize: "ALL", query: "" });
@@ -281,13 +240,11 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
       ...rows.map((r) => [r.course, r.paperCode, r.rollNo, r.semester, r.studentName, r.subjectName, r.type || ""])
     ];
     const wb = XLSX.utils.book_new();
-    const ws = XLSX.utils.aoa_to_sheet(aoa);
-    XLSX.utils.book_append_sheet(wb, ws, "Students");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), "Students");
     XLSX.writeFile(wb, `Students_${fileLabel}_${activeDate}.xlsx`);
     showOk(`${rows.length} student records Excel mein export ho gaye.`);
   }
 
-  // Master Template Download
   container.querySelector("#mcDlTemplateBtn").addEventListener("click", () => {
     if (typeof XLSX === "undefined") return showErr("SheetJS (XLSX) library load nahi hui.");
     const wb = XLSX.utils.book_new();
@@ -298,7 +255,6 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     XLSX.writeFile(wb, "MDU_Master_Format.xlsx");
   });
 
-  // Sync Master File
   container.querySelector("#mcSyncMasterBtn").addEventListener("click", () => {
     const file = container.querySelector("#mcMasterFile").files[0];
     if (!file) return showErr("Pehle Master Excel file chunein.");
@@ -325,7 +281,6 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     reader.readAsArrayBuffer(file);
   });
 
-  // Centre Statement Upload
   container.querySelector("#mcUploadStmtBtn").addEventListener("click", () => {
     const file = container.querySelector("#mcStmtFile").files[0];
     if (!file) return showErr("Pehle Centre Statement (.xlsx) file chunein.");
@@ -347,7 +302,6 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     reader.readAsArrayBuffer(file);
   });
 
-  // Students pagination + Export
   async function loadStudentsTable() {
     try {
       const data = await getStudentsPage({ page: stPage, pageSize: stPageSize, query: stQuery });
@@ -393,24 +347,6 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     } catch (e) { showErr(e); }
   });
 
-  // Row-wise inputs
-  const rowsCountEl = container.querySelector("#mcRowsCount");
-  const rowInputsEl = container.querySelector("#mcRowInputs");
-  function renderRowInputs(existing = [7, 7, 7, 7]) {
-    const count = Math.max(1, Math.min(12, Number(rowsCountEl.value) || existing.length || 4));
-    rowsCountEl.value = count;
-    rowInputsEl.innerHTML = Array.from({ length: count }, (_, i) => {
-      const val = existing[i] !== undefined ? existing[i] : 7;
-      return `<label class="small fw-bold">R${i + 1}: <input type="number" min="0" class="mc-row-cap" value="${esc(val)}" style="width:68px;" /></label>`;
-    }).join("");
-  }
-  function readRowInputs() {
-    return Array.from(rowInputsEl.querySelectorAll(".mc-row-cap")).map((el) => Math.max(0, Number(el.value) || 0));
-  }
-  rowsCountEl.addEventListener("change", () => renderRowInputs(readRowInputs()));
-  renderRowInputs([7, 7, 7, 7]);
-
-  // Subtabs
   container.querySelectorAll(".subtab").forEach((btn) => {
     btn.addEventListener("click", async () => {
       container.querySelectorAll(".subtab").forEach((b) => b.classList.remove("active"));
@@ -421,75 +357,6 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     });
   });
 
-  // Rooms
-  const ovRoomEl = container.querySelector("#mcOvRoom");
-  function fillRoom(roomId) {
-    const base = masterRooms.find((r) => r.id === roomId);
-    if (!base) return;
-    const ov = shiftOverrides[roomId];
-    const rows = ov ? normalizeRows(ov.Row ?? ov.rows ?? base.rows) : base.rows;
-    container.querySelector("#mcRoomId").value = base.id;
-    container.querySelector("#mcRoomName").value = base.roomName;
-    rowsCountEl.value = rows.length || 4;
-    renderRowInputs(rows);
-    ovRoomEl.value = base.id;
-  }
-  function renderRooms() {
-    pushCounts();
-    const curPick = ovRoomEl.value;
-    ovRoomEl.innerHTML = `<option value="">Pick Room for Override</option>` +
-      masterRooms.map((r) => `<option value="${esc(r.id)}">${esc(r.roomName)}</option>`).join("");
-    if (masterRooms.some((r) => r.id === curPick)) ovRoomEl.value = curPick;
-    const listEl = container.querySelector("#mcRoomsList");
-    if (!masterRooms.length) { listEl.innerHTML = "<small>No rooms configured.</small>"; return; }
-    listEl.innerHTML = `<table><thead><tr><th>Room</th><th>Base Cap</th><th>Base Rows</th><th>Shift Cap</th><th>Shift Rows</th><th>Status</th><th>Actions</th></tr></thead><tbody>${
-      masterRooms.map((b, i) => {
-        const ov = shiftOverrides[b.id];
-        const er = ov ? normalizeRows(ov.Row ?? ov.rows ?? b.rows) : b.rows;
-        const ec = ov ? Number(ov.Capacity ?? ov.capacity ?? rowsCapacity(er)) : b.capacity;
-        return `<tr><td><b>${esc(b.roomName)}</b></td><td>${esc(b.capacity)}</td><td>${esc(JSON.stringify(b.rows))}</td><td><b>${esc(ec)}</b></td><td>${esc(JSON.stringify(er))}</td><td>${ov ? '<span class="badge badge-ov">Override</span>' : '<span class="badge badge-base">Master</span>'}</td><td>
-          <button type="button" class="ghost" data-move="${i}" data-dir="-1">▲</button>
-          <button type="button" class="ghost" data-move="${i}" data-dir="1">▼</button>
-          <button type="button" class="ghost" data-edit-room="${esc(b.id)}">Edit</button>
-          <button type="button" class="ghost" data-del-room="${esc(b.id)}">Del</button>
-        </td></tr>`;
-      }).join("")
-    }</tbody></table>`;
-    listEl.querySelectorAll("[data-edit-room]").forEach((btn) => btn.addEventListener("click", () => fillRoom(btn.dataset.editRoom)));
-    listEl.querySelectorAll("[data-del-room]").forEach((btn) => btn.addEventListener("click", async () => {
-      if (!confirm("Delete room?")) return;
-      const code = await getMyCentreCode();
-      await remove(ref(rtdb, `centers/${code}/rooms/${btn.dataset.delRoom}`));
-      showOk("Room deleted.");
-    }));
-    listEl.querySelectorAll("[data-move]").forEach((btn) => btn.addEventListener("click", async () => {
-      const idx = Number(btn.dataset.move), target = idx + Number(btn.dataset.dir);
-      if (target < 0 || target >= masterRooms.length) return;
-      const copy = masterRooms.slice();
-      [copy[idx], copy[target]] = [copy[target], copy[idx]];
-      for (let k = 0; k < copy.length; k++) {
-        const r = copy[k];
-        await saveCenterRecord("rooms", r.id, { Username: username, "Room Name": r.roomName, Capacity: r.capacity, Row: JSON.stringify(r.rows), Order: k + 1 });
-      }
-      showOk("Room order updated.");
-    }));
-  }
-  ovRoomEl.addEventListener("change", () => ovRoomEl.value && fillRoom(ovRoomEl.value));
-  container.querySelector("#mcClearRoomBtn").addEventListener("click", () => { container.querySelector("#mcRoomForm").reset(); container.querySelector("#mcRoomId").value = ""; renderRowInputs([7, 7, 7, 7]); });
-  container.querySelector("#mcRoomForm").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const rows = readRowInputs();
-    try { await saveMasterRoom({ id: container.querySelector("#mcRoomId").value, roomName: container.querySelector("#mcRoomName").value, capacity: rowsCapacity(rows), rows, username }); showOk("Master room saved."); } catch (err) { showErr(err); }
-  });
-  container.querySelector("#mcSaveShiftBtn").addEventListener("click", async () => {
-    const rows = readRowInputs();
-    try { await saveShiftRoomOverride({ date: activeDate, shift: activeShift, roomId: container.querySelector("#mcRoomId").value || ovRoomEl.value, capacity: rowsCapacity(rows), rows, username }); showOk(`Override saved for ${activeDate} (${activeShift}).`); } catch (err) { showErr(err); }
-  });
-  container.querySelector("#mcResetOvBtn").addEventListener("click", async () => {
-    try { const id = container.querySelector("#mcRoomId").value || ovRoomEl.value; if (!id) throw new Error("Select a room first"); await resetShiftRoomOverride(activeDate, activeShift, id); fillRoom(id); showOk("Shift override reset."); } catch (err) { showErr(err); }
-  });
-
-  // Staff
   function renderStaff() {
     pushCounts();
     const listEl = container.querySelector("#mcStaffList");
@@ -517,7 +384,6 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     try { await saveStaff({ id: container.querySelector("#mcStaffId").value, name: container.querySelector("#mcStaffName").value, designation: container.querySelector("#mcStaffDesig").value, beneficiaryId: container.querySelector("#mcStaffBen").value, username }); container.querySelector("#mcStaffForm").reset(); container.querySelector("#mcStaffId").value = ""; container.querySelector("#mcStaffSubmitBtn").textContent = "Add Staff"; showOk("Staff saved."); } catch (err) { showErr(err); }
   });
 
-  // Schedule auto-fill when typing QPID
   const schCodeEl = container.querySelector("#mcSchCode");
   const schClassEl = container.querySelector("#mcSchClass");
   const schSubEl = container.querySelector("#mcSchSub");
@@ -529,7 +395,6 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     }
   });
 
-  // Schedule table (auto-fills Class & Subject from Students if blank)
   function renderSchedule() {
     pushCounts();
     const el = container.querySelector("#mcSchTable");
@@ -580,7 +445,6 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     } catch (err) { showErr(err); }
   });
 
-  // Locks
   function renderLocks() {
     container.querySelector("#mcLockFrameText").textContent = `${activeDate} (${activeShift})`;
     const modWrap = container.querySelector("#mcModLocks");
@@ -607,16 +471,13 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
   });
 
   function bindFrameSubscriptions() {
-    if (unsubOverrides) unsubOverrides();
     if (unsubLocks) unsubLocks();
     if (unsubCodeLocks) unsubCodeLocks();
-    container.querySelector("#mcFrameLabel").textContent = `${activeDate} (${activeShift})`;
-    unsubOverrides = subscribeShiftRoomOverrides(activeDate, activeShift, (d) => { shiftOverrides = d || {}; renderRooms(); });
     unsubLocks = subscribeFrameLocks(activeDate, activeShift, (d) => { frameLocks = d || {}; renderLocks(); });
     unsubCodeLocks = subscribeFrameCodeLocks(activeDate, activeShift, (d) => { codeLocks = d || {}; renderLocks(); });
   }
 
-  unsubRooms = subscribeRoomsMaster((list) => { masterRooms = list; renderRooms(); });
+  unsubRooms = subscribeRoomsMaster((list) => { masterRoomsCount = (list || []).length; pushCounts(); });
   unsubStaff = subscribeStaff((list) => { staffList = list; renderStaff(); });
   unsubSch = subscribeSchedule((list) => { schList = list; renderSchedule(); });
   bindFrameSubscriptions();
@@ -629,7 +490,7 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
       bindFrameSubscriptions();
     },
     destroy() {
-      [unsubRooms, unsubOverrides, unsubStaff, unsubSch, unsubLocks, unsubCodeLocks].forEach((fn) => fn && fn());
+      [unsubRooms, unsubStaff, unsubSch, unsubLocks, unsubCodeLocks].forEach((fn) => fn && fn());
     }
   };
   onFrameChange?.(api);
