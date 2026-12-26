@@ -8,12 +8,7 @@ import {
   sendEmailVerification,
   sendPasswordResetEmail
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import {
-  ref,
-  get,
-  set,
-  update
-} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { ref, get, set, update } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
 let currentSessionMeta = null;
 
@@ -26,6 +21,15 @@ function toSyntheticEmail(username) {
   return `${clean || "center"}@mdu-portal.local`;
 }
 
+async function safeGet(path) {
+  try {
+    const snap = await get(ref(rtdb, path));
+    return snap.exists() ? snap.val() : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 function setPortalSecurityHooks(profile) {
   if (!window.mduPortal) return;
   window.mduPortal.updateAccountEmail = (newEmail) =>
@@ -36,21 +40,11 @@ function setPortalSecurityHooks(profile) {
     updateAccountPassword(newPassword, profile?.username);
 }
 
-async function safeGet(path) {
-  try {
-    const snap = await get(ref(rtdb, path));
-    return snap.exists() ? snap.val() : null;
-  } catch (_) {
-    return null;
-  }
-}
-
 export async function loginCenter(username, password) {
   const uClean = String(username || "").trim();
   const uKey = normUser(uClean);
   if (!uKey || !password) throw new Error("Username aur password dono zaroori hain.");
 
-  // If user already entered an email directly, use it; otherwise try synthetic email first
   const directEmail = uClean.includes("@") ? uClean : "";
   const primaryEmail = directEmail || toSyntheticEmail(uKey);
 
@@ -58,12 +52,9 @@ export async function loginCenter(username, password) {
   try {
     userCred = await signInWithEmailAndPassword(auth, primaryEmail, password);
   } catch (err) {
-    // Only if direct email wasn't used, optionally try RTDB users/<uKey> lookup if allowed by rules
     const rtdbUser = directEmail ? null : await safeGet(`users/${uKey}`);
     const mappedEmail =
-      rtdbUser?.email && String(rtdbUser.email).includes("@")
-        ? String(rtdbUser.email).trim()
-        : "";
+      rtdbUser?.email && String(rtdbUser.email).includes("@") ? String(rtdbUser.email).trim() : "";
 
     if (mappedEmail && mappedEmail !== primaryEmail) {
       userCred = await signInWithEmailAndPassword(auth, mappedEmail, password);
@@ -105,7 +96,6 @@ export async function logoutCenter() {
 
 export function watchAuth(callback) {
   return onAuthStateChanged(auth, async (user) => {
-    // IMPORTANT: Never call RTDB get() while unauthenticated
     if (!user) {
       currentSessionMeta = null;
       return callback(null);
@@ -135,9 +125,8 @@ export async function updateAccountEmail(newEmail, { username, centreCode } = {}
   if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
     throw new Error("Valid email address dalein.");
   }
-
   const user = auth.currentUser;
-  if (!user) throw new Error("Pehle login karein, uske baad email update hoga.");
+  if (!user) throw new Error("Pehle login karein.");
 
   let verificationSent = false;
   if (user.email !== cleanEmail) {
@@ -150,22 +139,11 @@ export async function updateAccountEmail(newEmail, { username, centreCode } = {}
 
   const uKey = normUser(username || currentSessionMeta?.username || "");
   const cCode = String(centreCode || currentSessionMeta?.centreCode || "819");
-  const patch = {
-    email: cleanEmail,
-    emailUpdatedAt: new Date().toISOString()
-  };
+  const patch = { email: cleanEmail, emailUpdatedAt: new Date().toISOString() };
+  if (uKey) { try { await update(ref(rtdb, `users/${uKey}`), patch); } catch (_) {} }
+  if (cCode) { try { await update(ref(rtdb, `centers/${cCode}/profile`), patch); } catch (_) {} }
 
-  if (uKey) {
-    try { await update(ref(rtdb, `users/${uKey}`), patch); } catch (_) {}
-  }
-  if (cCode) {
-    try { await update(ref(rtdb, `centers/${cCode}/profile`), patch); } catch (_) {}
-  }
-
-  if (currentSessionMeta) {
-    currentSessionMeta = { ...currentSessionMeta, email: cleanEmail };
-  }
-
+  if (currentSessionMeta) currentSessionMeta = { ...currentSessionMeta, email: cleanEmail };
   return { email: cleanEmail, verificationSent };
 }
 
@@ -181,15 +159,11 @@ export async function sendAccountPasswordReset(email) {
 export async function updateAccountPassword(newPassword, username = "") {
   const pass = String(newPassword || "");
   if (pass.length < 6) throw new Error("Password kam se kam 6 characters ka hona chahiye.");
-
   const user = auth.currentUser;
-  if (!user) throw new Error("Active Firebase Auth session nahi mila. Dobara login karein.");
-
+  if (!user) throw new Error("Active Firebase Auth session nahi mila.");
   await updatePassword(user, pass);
 
   const uKey = normUser(username || currentSessionMeta?.username || "");
-  if (uKey) {
-    try { await set(ref(rtdb, `users/${uKey}/passwordUpdatedAt`), new Date().toISOString()); } catch (_) {}
-  }
+  if (uKey) { try { await set(ref(rtdb, `users/${uKey}/passwordUpdatedAt`), new Date().toISOString()); } catch (_) {} }
   return true;
 }
