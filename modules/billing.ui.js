@@ -10,10 +10,14 @@ function esc(v) {
 }
 
 function normDateISO(val) {
-  if (!val) return "";
+  if (!val && val !== 0) return "";
+  if (typeof val === "number" && val > 20000 && val < 100000) {
+    const d = new Date(Math.round((val - 25569) * 86400 * 1000));
+    return d.toISOString().slice(0, 10);
+  }
   const s = String(val).trim();
   if (/^\d{4}[-/]\d{2}[-/]\d{2}/.test(s)) return s.slice(0, 10).replace(/\//g, "-");
-  const m = s.match(/^(\d{2})[-\/](\d{2})[-\/](\d{4})$/);
+  const m = s.match(/^(\d{2})[-/](\d{2})[-/](\d{4})$/);
   return m ? `${m[3]}-${m[2]}-${m[1]}` : s.slice(0, 10);
 }
 
@@ -132,14 +136,17 @@ function parseFrameKey(key) {
   return { date: "", shift: "Morning" };
 }
 
-function flattenDutyRecords(rawDuty) {
+function flattenDutyRecords(rawDuty, targetUser) {
   const out = [];
   if (!rawDuty || typeof rawDuty !== "object") return out;
+  const tUser = normUser(targetUser);
 
-  const pushEntry = (dt, sh, strength, name, val) => {
+  const pushEntry = (dt, sh, strength, name, val, rowUser = "") => {
     const cleanDate = normDateISO(dt);
     const cleanShift = normShift(sh);
     const cleanName = String(name || "").replace(/\s+/g, " ").trim();
+    const u = normUser(rowUser || (typeof val === "object" && val ? (val.username ?? val.Username ?? "") : ""));
+    if (u && tUser && u !== "undefined" && u !== tUser) return;
     if (!cleanDate || !cleanName) return;
     const obj = typeof val === "object" && val !== null ? val : { room: String(val || "") };
     out.push({
@@ -153,45 +160,67 @@ function flattenDutyRecords(rawDuty) {
     });
   };
 
-  const visitNode = (key, node, inheritedDate = "", inheritedShift = "Morning") => {
+  const visitNode = (key, node, inheritedDate = "", inheritedShift = "Morning", inheritedUser = "") => {
     if (!node || typeof node !== "object") return;
 
     const kp = parseFrameKey(key);
     const dt = normDateISO(node.date ?? node.Date ?? node.examDate ?? kp.date ?? inheritedDate);
     const sh = normShift(node.shift ?? node.Shift ?? kp.shift ?? inheritedShift);
+    const u = String(node.username ?? node.Username ?? inheritedUser ?? "");
     const strength = Number(node.shiftStrength ?? node.ShiftStrength ?? 0) || 0;
 
-    const mapObj = node.assignments || node.dutyAssignments || node.staffMap || node.duties;
+    const mapObj =
+      node.assignments ||
+      node.dutyAssignments ||
+      node.staffMap ||
+      node.duties ||
+      node.records ||
+      node.rows ||
+      node.entries ||
+      node.items;
+
     if (mapObj && typeof mapObj === "object") {
       if (Array.isArray(mapObj)) {
         mapObj.forEach((item) => {
           if (!item || typeof item !== "object") return;
           const n = item.name ?? item.StaffName ?? item.staffName ?? item["Staff Name"];
-          pushEntry(item.date ?? item.Date ?? dt, item.shift ?? item.Shift ?? sh, item.shiftStrength ?? strength, n, item);
+          pushEntry(
+            item.date ?? item.Date ?? dt,
+            item.shift ?? item.Shift ?? sh,
+            item.shiftStrength ?? strength,
+            n,
+            item,
+            item.username ?? item.Username ?? u
+          );
         });
       } else {
-        Object.entries(mapObj).forEach(([name, val]) => pushEntry(dt, sh, strength, name, val));
+        Object.entries(mapObj).forEach(([name, val]) => pushEntry(dt, sh, strength, name, val, u));
       }
       return;
     }
 
     if (Array.isArray(node)) {
-      node.forEach((item) => visitNode("", item, dt, sh));
+      node.forEach((item) => visitNode("", item, dt, sh, u));
       return;
     }
 
     const rowName = node.StaffName ?? node.staffName ?? node["Staff Name"];
     if (rowName) {
-      pushEntry(dt, sh, strength, rowName, node);
+      pushEntry(dt, sh, strength, rowName, node, u);
       return;
     }
 
     Object.entries(node).forEach(([childKey, childVal]) => {
       if (!childVal || typeof childVal !== "object") return;
-      if (childVal.room !== undefined || childVal.RoomAssigned !== undefined || childVal.role !== undefined || childVal.EffectiveRole !== undefined) {
-        if (dt) pushEntry(dt, sh, strength, childVal.name || childKey, childVal);
+      if (
+        childVal.room !== undefined ||
+        childVal.RoomAssigned !== undefined ||
+        childVal.role !== undefined ||
+        childVal.EffectiveRole !== undefined
+      ) {
+        if (dt) pushEntry(dt, sh, strength, childVal.name || childKey, childVal, u);
       } else {
-        visitNode(childKey, childVal, dt, sh);
+        visitNode(childKey, childVal, dt, sh, u);
       }
     });
   };
@@ -302,12 +331,17 @@ export function mountBillingModule(container, ctx = {}) {
       `centers/${centreCode}/duties`,
       `centers/${centreCode}/dutyRoster`,
       `centers/${centreCode}/duty_roster`,
-      `centers/${centreCode}/frames`
+      `centers/${centreCode}/frames`,
+      `users/${userKey}/dutyPlans`,
+      `users/${userKey}/Duty_State_Store`,
+      `dutyPlans`,
+      `Duty_State_Store`
     ];
-    const [dutySnaps, p3, p4, locksSnap] = await Promise.all([
+    const [dutySnaps, p3, p4, p5, locksSnap] = await Promise.all([
       Promise.all(dutyPaths.map((p) => get(ref(rtdb, p)).catch(() => null))),
       get(ref(rtdb, `centers/${centreCode}/staff`)).catch(() => null),
       get(ref(rtdb, `centers/${centreCode}/staffMaster`)).catch(() => null),
+      get(ref(rtdb, `users/${userKey}/staff`)).catch(() => null),
       get(ref(rtdb, `centers/${centreCode}/locks`)).catch(() => null)
     ]);
 
@@ -319,16 +353,23 @@ export function mountBillingModule(container, ctx = {}) {
     }
 
     const mergedDuty = {};
+    const foundPaths = [];
     dutySnaps.forEach((snap, idx) => {
       if (!snap?.exists()) return;
       const val = snap.val();
       if (val && typeof val === "object") {
+        foundPaths.push(dutyPaths[idx]);
         mergedDuty[`path_${idx}`] = val.duty || val.dutyPlans || val;
       }
     });
-    const records = flattenDutyRecords(mergedDuty);
+
+    let records = flattenDutyRecords(mergedDuty, userKey);
+    if (!records.length && Object.keys(mergedDuty).length) {
+      records = flattenDutyRecords(mergedDuty, "");
+    }
 
     const staffRaw = {
+      ...(p5?.exists() ? p5.val() : {}),
       ...(p4?.exists() ? p4.val() : {}),
       ...(p3?.exists() ? p3.val() : {})
     };
@@ -339,7 +380,8 @@ export function mountBillingModule(container, ctx = {}) {
         designation: String(s.designation ?? s.Designation ?? "Assistant").trim(),
         beneficiaryId: String(s.beneficiaryId ?? s.BeneficiaryId ?? s.benId ?? "").trim().toUpperCase()
       }));
-    return { records, staffList };
+
+    return { records, staffList, foundPaths };
   }
 
   function populateOfficerSelects(staffList, records) {
@@ -375,7 +417,7 @@ export function mountBillingModule(container, ctx = {}) {
     const tDate = normDateISO(container.querySelector("#billTo").value);
     if (!fDate || !tDate || fDate > tDate) return setErr("Valid From aur To date select karein.");
 
-    const { records, staffList } = await readCentreDutyAndStaff();
+    const { records, staffList, foundPaths } = await readCentreDutyAndStaff();
     populateOfficerSelects(staffList, records);
 
     const byDate = new Map();
@@ -387,7 +429,8 @@ export function mountBillingModule(container, ctx = {}) {
     const box = container.querySelector("#billDatesBox");
     if (!dates.length) {
       box.classList.add("hidden");
-      return setErr(`Is date range mein koi saved duty nahi mili (Total RTDB duty rows read: ${records.length}).`);
+      const pathHint = foundPaths.length ? `Found nodes: ${foundPaths.join(", ")}` : "No duty nodes found in RTDB.";
+      return setErr(`Is date range mein koi saved duty nahi mili (Total RTDB duty rows read: ${records.length}). ${pathHint}`);
     }
     setErr("");
     box.classList.remove("hidden");
@@ -630,9 +673,12 @@ export function mountBillingModule(container, ctx = {}) {
     const mode = btn.dataset.m;
     const fDate = normDateISO(container.querySelector("#billFrom").value) || activeDate;
     const tDate = normDateISO(container.querySelector("#billTo").value) || activeDate;
-    const { records, staffList } = await readCentreDutyAndStaff();
+    const { records, staffList, foundPaths } = await readCentreDutyAndStaff();
     const bundle = buildBundle(records, staffList, fDate, tDate);
-    if (!bundle) return setErr(`Selected range mein koi duty record nahi mila (Total RTDB duty rows read: ${records.length}).`);
+    if (!bundle) {
+      const pathHint = foundPaths.length ? `Found nodes: ${foundPaths.join(", ")}` : "No duty nodes found in RTDB.";
+      return setErr(`Selected range mein koi duty record nahi mila (Total RTDB duty rows read: ${records.length}). ${pathHint}`);
+    }
     setErr("");
     lastBundle = bundle;
     printOrient = mode === "CAT2" || mode === "EXCEL_ALL" ? "landscape" : "portrait";
