@@ -133,7 +133,9 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       .seating-hdr-right { font-size: 12.5px; font-weight: 700; white-space: nowrap; text-align: right; }
       .seating-code-line { display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; line-height: 1.35; border-bottom: 1.5px solid #000; padding-bottom: 5px; margin-bottom: 6px; }
       .seating-code-row { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .seating-head-line { font-size: 13px; font-weight: 700; border-bottom: 1.5px solid #000; padding-bottom: 4px; margin-bottom: 6px; }
+      .seating-row-block { margin-bottom: 6px; }
+      .seating-row-block:last-child { margin-bottom: 0; }
+      .seating-head-line { font-size: 13px; font-weight: 700; border-bottom: 1.5px solid #000; padding-bottom: 3px; margin-bottom: 4px; }
       .seating-rolls-text { font-size: 13.5px; line-height: 1.5; word-spacing: 6px; }
       .seating-rolls-text b { font-size: 14px; }
       .code-order-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px; margin-top: 8px; }
@@ -440,7 +442,8 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     );
 
     const paperSummary = new Map();
-    const maxRow = Math.max(roomObj?.rows?.length || 4, ...orderedRecs.map((st) => Number(st.row) || 1));
+    const byRow = new Map();
+    let maxRow = roomObj?.rows?.length || 4;
 
     orderedRecs.forEach((st) => {
       const meta = studentLookup.byRollCode.get(seatPairKey(st.roll, st.code)) || studentLookup.byCode.get(st.code) || {};
@@ -451,16 +454,28 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       const p = paperSummary.get(key) || { course, sem, subject, code: st.code, count: 0 };
       p.count += 1;
       paperSummary.set(key, p);
+
+      const rIdx = Math.max(1, Number(st.row) || 1);
+      maxRow = Math.max(maxRow, rIdx);
+      if (!byRow.has(rIdx)) byRow.set(rIdx, []);
+      byRow.get(rIdx).push(st);
     });
 
     const summaryHtml = [...paperSummary.values()]
       .map((p) => `<div class="seating-code-row"><b>${esc(p.course)}</b> (Sem ${esc(p.sem)}) • <b>${esc(p.code)} (${p.count})</b> - ${esc(p.subject)}</div>`)
       .join("");
 
-    const headText = Array.from({ length: maxRow }, (_, i) => `Row ${i + 1} (Roll - Code)`).join(" &nbsp;|&nbsp; ");
-    const rollsText = orderedRecs
-      .map((st) => `<b>${esc(st.roll)}</b> (${esc(st.code)})`)
-      .join(", ");
+    const rowsHtml = Array.from({ length: maxRow }, (_, i) => {
+      const rNo = i + 1;
+      const list = byRow.get(rNo) || [];
+      const rollsText = list.map((st) => `<b>${esc(st.roll)}</b> (${esc(st.code)})`).join(", ");
+      return `
+        <div class="seating-row-block">
+          <div class="seating-head-line">Row ${rNo} (Roll - Code)</div>
+          <div class="seating-rolls-text">${rollsText || "-"}</div>
+        </div>
+      `;
+    }).join("");
 
     return `
       <div class="seating-page-sheet">
@@ -470,8 +485,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
           <div class="seating-hdr-right">Date: ${esc(fmtDate(activeDate))} | ${esc(activeShift)}</div>
         </div>
         <div class="seating-code-line">${summaryHtml}</div>
-        <div class="seating-head-line">${headText}</div>
-        <div class="seating-rolls-text">${rollsText}</div>
+        ${rowsHtml}
       </div>
     `;
   }
@@ -721,7 +735,9 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       .seating-hdr-right{font-size:12.5px;font-weight:700;white-space:nowrap;text-align:right;}
       .seating-code-line{display:flex;flex-direction:column;gap:2px;font-size:12.5px;line-height:1.35;border-bottom:1.5px solid #000;padding-bottom:5px;margin-bottom:6px;}
       .seating-code-row{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-      .seating-head-line{font-size:13px;font-weight:700;border-bottom:1.5px solid #000;padding-bottom:4px;margin-bottom:6px;}
+      .seating-row-block{margin-bottom:6px;}
+      .seating-row-block:last-child{margin-bottom:0;}
+      .seating-head-line{font-size:13px;font-weight:700;border-bottom:1.5px solid #000;padding-bottom:3px;margin-bottom:4px;}
       .seating-rolls-text{font-size:13.5px;line-height:1.5;word-spacing:6px;}
       .seating-rolls-text b{font-size:14px;}
     </style></head><body>${pagesHtml.join("") || builtHtml}<script>setTimeout(()=>window.print(),300)<\/script></body></html>`);
