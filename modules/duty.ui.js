@@ -192,6 +192,18 @@ function extractDutyLock(raw, dateStr, shiftStr) {
   return Boolean(frameLocked === true || legacyLocked);
 }
 
+function frameKeyMatchesTarget(key, targetDate, targetShift) {
+  const clean = String(key || "").trim().toLowerCase().replace(/-/g, "_");
+  const tDate = String(targetDate || "").trim().replace(/-/g, "_");
+  const tShift = normShift(targetShift).toLowerCase();
+  if (!clean || !tDate) return false;
+  return (
+    clean === `${tDate}_${tShift}` ||
+    clean === `${tDate}_${tShift[0]}` ||
+    clean.startsWith(`${tDate}_${tShift}_`)
+  );
+}
+
 function parseDutyEntryValue(name, val) {
   const displayName = typeof val === "object" && val !== null
     ? String(val.name ?? val.StaffName ?? name ?? "").trim()
@@ -208,15 +220,17 @@ function parseDutyEntryValue(name, val) {
   return { displayName, room: String(val || "").trim(), role: "", baseDesig: "" };
 }
 
-function parseDutyFromNode(node, targetDate, targetShift) {
+function parseDutyFromNode(node, targetDate, targetShift, trustFrame = false) {
   const dutyMap = {};
   let foundRecord = false;
   if (!node || typeof node !== "object") return { dutyMap, foundRecord };
 
   const nodeDate = normDateISO(node.date ?? node.Date ?? "");
   const nodeShift = node.shift ?? node.Shift ? normShift(node.shift ?? node.Shift).toLowerCase() : "";
-  if (nodeDate && nodeDate !== targetDate) return { dutyMap, foundRecord: false };
-  if (nodeShift && nodeShift !== normShift(targetShift).toLowerCase()) return { dutyMap, foundRecord: false };
+  if (!trustFrame) {
+    if (nodeDate && nodeDate !== targetDate) return { dutyMap, foundRecord: false };
+    if (nodeShift && nodeShift !== normShift(targetShift).toLowerCase()) return { dutyMap, foundRecord: false };
+  }
 
   const assignContainer = node.assignments || node.dutyAssignments || node.records || node.rows;
   if (assignContainer && typeof assignContainer === "object") {
@@ -232,8 +246,8 @@ function parseDutyFromNode(node, targetDate, targetShift) {
         if (!item || typeof item !== "object") return;
         const rDate = normDateISO(item.Date ?? item.date ?? "");
         const rShift = item.Shift ?? item.shift ? normShift(item.Shift ?? item.shift).toLowerCase() : "";
-        if (rDate && rDate !== targetDate) return;
-        if (rShift && rShift !== normShift(targetShift).toLowerCase()) return;
+        if (!trustFrame && rDate && rDate !== targetDate) return;
+        if (!trustFrame && rShift && rShift !== normShift(targetShift).toLowerCase()) return;
         putEntry(item.name ?? item.StaffName ?? item.staffName ?? item["Staff Name"], item);
       });
     } else {
@@ -249,7 +263,7 @@ function parseDutyFromNode(node, targetDate, targetShift) {
     if (name) {
       const rDate = normDateISO(obj.Date ?? obj.date ?? obj.examDate ?? "");
       const rShift = normShift(obj.Shift ?? obj.shift ?? "").toLowerCase();
-      if (rDate === targetDate && rShift === normShift(targetShift).toLowerCase()) {
+      if (trustFrame || (rDate === targetDate && rShift === normShift(targetShift).toLowerCase())) {
         foundRecord = true;
         const parsed = parseDutyEntryValue(name, obj);
         const k = normName(parsed.displayName);
@@ -625,7 +639,6 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
 
   async function loadSavedDutyForFrame(code, dateStr, shiftStr) {
     const targetDate = normDateISO(dateStr);
-    const fkLower = makeFrameKey(targetDate, shiftStr).toLowerCase();
     const paths = [
       `centers/${code}/dutyPlans`,
       `centers/${code}/Duty_State_Store`,
@@ -646,15 +659,21 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       if (!val || typeof val !== "object") return;
 
       if (Array.isArray(val)) {
-        const res = parseDutyFromNode(val, targetDate, shiftStr);
+        const res = parseDutyFromNode(val, targetDate, shiftStr, false);
         if (res.foundRecord) foundAny = true;
         Object.entries(res.dutyMap).forEach(([k, v]) => { if (!combined[k]) combined[k] = v; });
         return;
       }
 
-      const matched = Object.entries(val).find(([k]) => String(k).trim().toLowerCase() === fkLower)?.[1];
-      if (matched) {
-        const res = parseDutyFromNode(matched, targetDate, shiftStr);
+      const matchedEntries = Object.entries(val).filter(([k]) => frameKeyMatchesTarget(k, targetDate, shiftStr));
+      matchedEntries.forEach(([, node]) => {
+        const res = parseDutyFromNode(node, targetDate, shiftStr, true);
+        if (res.foundRecord) foundAny = true;
+        Object.entries(res.dutyMap).forEach(([k, v]) => { if (!combined[k]) combined[k] = v; });
+      });
+
+      if (!matchedEntries.length) {
+        const res = parseDutyFromNode(val, targetDate, shiftStr, false);
         if (res.foundRecord) foundAny = true;
         Object.entries(res.dutyMap).forEach(([k, v]) => { if (!combined[k]) combined[k] = v; });
       }
@@ -680,7 +699,6 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     const targetDate = activeDate;
     const targetShift = activeShift;
 
-    // Immediately reset frame-specific state to prevent stale/cross-date bleed
     checkedMap = {};
     roomMap = {};
     roleMap = {};
