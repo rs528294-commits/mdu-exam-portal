@@ -1,4 +1,4 @@
-import { ref, get, set, onValue } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { ref, get, set, update, onValue } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { rtdb } from "../config/firebase-config.js";
 import {
   getMyCentreCode,
@@ -423,7 +423,13 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     if (!tKey) return 0;
     const seen = new Set();
     seatingRecords.forEach((r) => {
-      if (normRoomKey(r.room) === tKey) seen.add(`${r.roll}_${r.code || ""}`);
+      if (normRoomKey(r.room) === tKey) {
+        const roll = String(r.roll ?? r.RollNumber ?? "").trim();
+        const codeVal = String(r.code ?? r.PaperCode ?? "").trim();
+        const rowVal = String(r.row ?? r.RowNo ?? "").trim();
+        const benchVal = String(r.bench ?? r.BenchNo ?? "").trim();
+        seen.add(roll ? `${roll}_${codeVal}` : `${rowVal}_${benchVal}`);
+      }
     });
     return seen.size;
   }
@@ -957,7 +963,51 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
   });
 
   container.querySelector("#dutyLockBtn").addEventListener("click", async () => {
-    await saveFrameModuleLock(activeDate, activeShift, "duty", !isLocked, username);
+    const nextLocked = !isLocked;
+    isLocked = nextLocked;
+    applyLockBadge();
+    await saveFrameModuleLock(activeDate, activeShift, "duty", nextLocked, username);
+
+    if (!nextLocked) {
+      try {
+        const code = await getMyCentreCode();
+        const locksRef = ref(rtdb, `centers/${code}/locks`);
+        const snap = await get(locksRef);
+        if (snap.exists()) {
+          const raw = snap.val() || {};
+          const targetDate = normDateISO(activeDate);
+          const targetShiftLower = normShift(activeShift).toLowerCase();
+          const fkLower = `${targetDate}_${targetShiftLower}`;
+
+          const updates = {};
+          Object.entries(raw).forEach(([k, item]) => {
+            const kl = String(k).trim().toLowerCase();
+            if (kl === fkLower && item && typeof item === "object" && item.duty !== undefined) {
+              if (typeof item.duty === "object") {
+                updates[`${k}/duty/locked`] = false;
+              } else {
+                updates[`${k}/duty`] = false;
+              }
+            }
+            if (item && typeof item === "object") {
+              const mod = String(item.ModuleKey ?? item.moduleKey ?? "").trim().toLowerCase();
+              const dt = normDateISO(item.Date ?? item.date ?? "");
+              const sh = String(item.Shift ?? item.shift ?? "").trim().toLowerCase();
+              if (mod === "duty" && dt === targetDate && sh === targetShiftLower) {
+                if (item.IsLocked !== undefined) updates[`${k}/IsLocked`] = false;
+                if (item.isLocked !== undefined) updates[`${k}/isLocked`] = false;
+                if (item.locked !== undefined) updates[`${k}/locked`] = false;
+              }
+            }
+          });
+
+          if (Object.keys(updates).length) {
+            await update(locksRef, updates);
+          }
+        }
+      } catch (_) {}
+    }
+
     await syncLocks();
   });
 
