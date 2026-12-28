@@ -584,7 +584,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
   function renderAll() {
     applyLockBadge();
     syncCommandDropdowns();
-    container.querySelector("#dutyStrengthText").textContent = `Shift Candidates: ${shiftStrength}`;
+    container.querySelector("#dutyStrengthText").textContent = `Shift Candidates: ${shiftStrength} | Seating Seats: ${seatingRecords.length}`;
     container.querySelector("#dutyRuleText").textContent = shiftStrength <= 30
       ? "Rule: ≤ 30 Students = DS as Assistant"
       : "Rule: ≥ 31 Students = Separate DS + Assistants";
@@ -718,28 +718,14 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
   }
 
   async function loadSeatingFallback(code, dateStr, shiftStr, dayData) {
-    const lookup = { byRollCode: dayData.byRollCode, byCode: dayData.byCode };
+    const lookup = { byRollCode: dayData?.byRollCode, byCode: dayData?.byCode };
     const saved = await loadSavedSeatingState(dateStr, shiftStr, username, lookup).catch(() => null);
-    if (saved?.records?.length) return saved.records;
+    if (Array.isArray(saved?.records) && saved.records.length) return saved.records;
 
     const fk = makeFrameKey(dateStr, shiftStr);
     const fkLower = fk.toLowerCase();
     const targetDate = normDateISO(dateStr);
     const targetShiftLower = normShift(shiftStr).toLowerCase();
-
-    const directPaths = [
-      `centers/${code}/seatingPlans/${fk}`,
-      `centers/${code}/seatingPlans/${fkLower}`,
-      `centers/${code}/Seating_State_Store/${fk}`,
-      `centers/${code}/seating_state_store/${fk}`
-    ];
-    for (const p of directPaths) {
-      const snap = await get(ref(rtdb, p)).catch(() => null);
-      if (snap?.exists()) {
-        const recs = extractSeatingRecordsFromRaw(snap.val(), dateStr, shiftStr);
-        if (recs.length) return recs;
-      }
-    }
 
     const [plansSnap, legacySnap1, legacySnap2] = await Promise.all([
       get(ref(rtdb, `centers/${code}/seatingPlans`)).catch(() => null),
@@ -747,61 +733,63 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       get(ref(rtdb, `centers/${code}/seating_state_store`)).catch(() => null)
     ]);
 
-    const collectFromStore = (raw) => {
-      if (!raw || typeof raw !== "object") return [];
-      const out = [];
-      const seen = new Set();
-      const pushRec = (r, dtHint, shHint) => {
-        if (!r || typeof r !== "object") return;
-        const dt = normDateISO(r.Date ?? r.date ?? dtHint ?? "");
-        const sh = normShift(r.Shift ?? r.shift ?? shHint ?? "").toLowerCase();
+    const out = [];
+    const seen = new Set();
+    const pushRec = (r, dtHint = "", shHint = "", strictFrame = false) => {
+      if (!r || typeof r !== "object") return;
+      const dt = normDateISO(r.Date ?? r.date ?? dtHint ?? "");
+      const sh = normShift(r.Shift ?? r.shift ?? shHint ?? "").toLowerCase();
+      if (strictFrame) {
         if (dt && dt !== targetDate) return;
         if (sh && sh !== targetShiftLower) return;
-        const roll = String(r.roll ?? r.RollNumber ?? r.rollNo ?? "").trim();
-        const codeVal = String(r.code ?? r.PaperCode ?? r.paperCode ?? "").trim();
-        const room = String(r.room ?? r.RoomNo ?? r.roomName ?? "").trim();
-        if (!roll || !room) return;
-        const uniq = `${normRoomKey(room)}__${roll}__${codeVal}`;
-        if (seen.has(uniq)) return;
-        seen.add(uniq);
-        out.push({ roll, code: codeVal, room, row: String(r.row ?? r.RowNo ?? "1"), bench: String(r.bench ?? r.BenchNo ?? "1") });
-      };
+      } else {
+        if (dt !== targetDate || sh !== targetShiftLower) return;
+      }
+      const roll = String(r.roll ?? r.RollNumber ?? r.rollNo ?? "").trim();
+      const codeVal = String(r.code ?? r.PaperCode ?? r.paperCode ?? "").trim();
+      const room = String(r.room ?? r.RoomNo ?? r.roomName ?? "").trim();
+      if (!roll || !room) return;
+      const uniq = `${normRoomKey(room)}__${roll}__${codeVal}`;
+      if (seen.has(uniq)) return;
+      seen.add(uniq);
+      out.push({ roll, code: codeVal, room, row: String(r.row ?? r.RowNo ?? "1"), bench: String(r.bench ?? r.BenchNo ?? "1") });
+    };
 
+    const ingestStore = (raw) => {
+      if (!raw || typeof raw !== "object") return;
       Object.entries(raw).forEach(([k, node]) => {
         if (!node || typeof node !== "object") return;
         const kl = String(k).trim().toLowerCase();
         const isFrameMatch = kl === fkLower || kl.startsWith(fkLower + "_");
-        if (Array.isArray(node.records)) {
-          const dt = normDateISO(node.date ?? node.Date ?? (isFrameMatch ? targetDate : ""));
-          const sh = normShift(node.shift ?? node.Shift ?? (isFrameMatch ? targetShiftLower : "")).toLowerCase();
-          if (dt === targetDate && sh === targetShiftLower) node.records.forEach((x) => pushRec(x, dt, sh));
-          return;
-        }
+
         if (isFrameMatch) {
-          const walkFrame = (obj) => {
+          const recs = node.records ?? node.items ?? node;
+          const walk = (obj) => {
             if (!obj || typeof obj !== "object") return;
-            if (Array.isArray(obj)) return obj.forEach(walkFrame);
+            if (Array.isArray(obj)) return obj.forEach(walk);
             if ((obj.RollNumber ?? obj.roll) !== undefined && (obj.RoomNo ?? obj.room) !== undefined) {
-              pushRec(obj, targetDate, targetShiftLower);
+              pushRec(obj, targetDate, targetShiftLower, true);
               return;
             }
-            Object.values(obj).forEach(walkFrame);
+            Object.values(obj).forEach(walk);
           };
-          walkFrame(node);
+          walk(recs);
           return;
         }
-        pushRec(node, "", "");
+
+        if (Array.isArray(node.records)) {
+          node.records.forEach((x) => pushRec(x, node.date ?? node.Date ?? "", node.shift ?? node.Shift ?? "", false));
+        } else if ((node.RollNumber ?? node.roll) !== undefined && (node.RoomNo ?? node.room) !== undefined) {
+          pushRec(node, "", "", false);
+        }
       });
-      return out;
     };
 
-    for (const snap of [plansSnap, legacySnap1, legacySnap2]) {
-      if (!snap?.exists()) continue;
-      const recs = collectFromStore(snap.val());
-      if (recs.length) return recs;
-    }
+    [plansSnap, legacySnap1, legacySnap2].forEach((snap) => {
+      if (snap?.exists()) ingestStore(snap.val());
+    });
 
-    return [];
+    return out;
   }
 
   async function syncLocks() {
