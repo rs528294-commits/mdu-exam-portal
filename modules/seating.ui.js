@@ -400,8 +400,9 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     } else {
       indexed.sort(
         (a, b) =>
+          String(a.st.code).localeCompare(String(b.st.code), undefined, { numeric: true }) ||
           String(a.st.roll).localeCompare(String(b.st.roll), undefined, { numeric: true }) ||
-          a.st.code.localeCompare(b.st.code)
+          a.idx - b.idx
       );
     }
 
