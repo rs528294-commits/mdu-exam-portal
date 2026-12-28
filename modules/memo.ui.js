@@ -1,4 +1,4 @@
-import { ref, get, set, onValue } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { ref, get, set, remove, onValue } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { rtdb } from "../config/firebase-config.js";
 import {
   getMyCentreCode,
@@ -864,9 +864,25 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
   container.querySelector("#memoResetBtn").addEventListener("click", async () => {
     if (isLocked || Object.values(codeLocksMap).some(Boolean)) return setErr("Memo locked hai.");
     rosterRows.forEach((r) => { r.present = true; r.absent = false; r.stray = false; r.umc = false; r.extraSheet = false; });
-    await saveMemoToRTDB(null, true);
-    renderCodeCards(); renderTable(); renderPreview();
-    setOk("All students reset to Present.");
+
+    try {
+      const code = await getMyCentreCode();
+      const fk = makeFrameKey(activeDate, activeShift);
+      await Promise.all([
+        remove(ref(rtdb, `centers/${code}/memos/${fk}`)),
+        remove(ref(rtdb, `centers/${code}/memoStates/${fk}`)),
+        remove(ref(rtdb, `centers/${code}/answerSheetLogs/${fk}`))
+      ]);
+      activeSavedMemo = null;
+      savedCodesSet.clear();
+      codeLocksMap = {};
+      renderCodeCards();
+      renderTable();
+      renderPreview();
+      setOk("Memo cleared from database (unsaved state).");
+    } catch (e) {
+      setErr(e?.message || "Memo clear nahi ho paya.");
+    }
   });
   container.querySelector("#memoCodeFilter").addEventListener("change", (e) => { selectedQpid = e.target.value; renderTable(); renderPreview(); });
   [placeEl, offNameEl, offMobEl].forEach((el) => el.addEventListener("change", persistMeta));
