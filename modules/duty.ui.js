@@ -584,16 +584,34 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
   function renderAll() {
     applyLockBadge();
     syncCommandDropdowns();
-    container.querySelector("#dutyStrengthText").textContent = `Shift Candidates: ${shiftStrength} | Seating Seats: ${seatingRecords.length}`;
+    container.querySelector("#dutyStrengthText").textContent = `Shift Candidates: ${shiftStrength}`;
     container.querySelector("#dutyRuleText").textContent = shiftStrength <= 30
       ? "Rule: ≤ 30 Students = DS as Assistant"
       : "Rule: ≥ 31 Students = Separate DS + Assistants";
 
     const roomNames = new Set(roomsMaster.map((r) => r.roomName));
+    const roomLabelByKey = new Map();
+    roomsMaster.forEach((r) => roomLabelByKey.set(normRoomKey(r.roomName), r.roomName));
+
+    seatingRecords.forEach((rec) => {
+      const clean = String(rec?.room || "").trim();
+      if (!clean) return;
+      const rk = normRoomKey(clean);
+      if (!roomLabelByKey.has(rk)) {
+        const display = /^room\b/i.test(clean) ? clean : `Room No. ${clean}`;
+        roomLabelByKey.set(rk, display);
+        roomNames.add(display);
+      }
+    });
+
     Object.values(roomMap).forEach((rm) => {
       const clean = String(rm || "").trim();
       if (clean && !["Control Room", "Supervision", "Office / Gate"].includes(clean)) {
-        if (!roomsMaster.some((r) => normRoomKey(r.roomName) === normRoomKey(clean))) roomNames.add(clean);
+        const rk = normRoomKey(clean);
+        if (!roomLabelByKey.has(rk)) {
+          roomLabelByKey.set(rk, clean);
+          roomNames.add(clean);
+        }
       }
     });
 
@@ -722,71 +740,103 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     const saved = await loadSavedSeatingState(dateStr, shiftStr, username, lookup).catch(() => null);
     if (Array.isArray(saved?.records) && saved.records.length) return saved.records;
 
-    const fk = makeFrameKey(dateStr, shiftStr);
-    const fkLower = fk.toLowerCase();
     const targetDate = normDateISO(dateStr);
     const targetShiftLower = normShift(shiftStr).toLowerCase();
+    const fk = makeFrameKey(dateStr, shiftStr);
+    const fkLower = fk.toLowerCase();
 
-    const [plansSnap, legacySnap1, legacySnap2] = await Promise.all([
-      get(ref(rtdb, `centers/${code}/seatingPlans`)).catch(() => null),
-      get(ref(rtdb, `centers/${code}/Seating_State_Store`)).catch(() => null),
-      get(ref(rtdb, `centers/${code}/seating_state_store`)).catch(() => null)
-    ]);
+    const candidatePaths = [
+      `centers/${code}/seatingPlans/${fk}`,
+      `centers/${code}/seatingPlans/${fkLower}`,
+      `centers/${code}/seatingPlans/${targetDate}_${targetShiftLower}`,
+      `centers/${code}/seatingPlans`,
+      `centers/${code}/Seating_State_Store/${fk}`,
+      `centers/${code}/Seating_State_Store`,
+      `centers/${code}/seating_state_store/${fk}`,
+      `centers/${code}/seating_state_store`
+    ];
 
+    const snaps = await Promise.all(candidatePaths.map((p) => get(ref(rtdb, p)).catch(() => null)));
     const out = [];
     const seen = new Set();
-    const pushRec = (r, dtHint = "", shHint = "", strictFrame = false) => {
+
+    const addSeat = (r, dtHint = "", shHint = "", allowUnlabeledFrame = false) => {
       if (!r || typeof r !== "object") return;
-      const dt = normDateISO(r.Date ?? r.date ?? dtHint ?? "");
-      const sh = normShift(r.Shift ?? r.shift ?? shHint ?? "").toLowerCase();
-      if (strictFrame) {
+      const dt = normDateISO(r.Date ?? r.date ?? r.examDate ?? dtHint ?? "");
+      const shRaw = r.Shift ?? r.shift ?? shHint ?? "";
+      const sh = shRaw ? normShift(shRaw).toLowerCase() : "";
+
+      if (!allowUnlabeledFrame) {
         if (dt && dt !== targetDate) return;
         if (sh && sh !== targetShiftLower) return;
-      } else {
-        if (dt !== targetDate || sh !== targetShiftLower) return;
       }
-      const roll = String(r.roll ?? r.RollNumber ?? r.rollNo ?? "").trim();
-      const codeVal = String(r.code ?? r.PaperCode ?? r.paperCode ?? "").trim();
-      const room = String(r.room ?? r.RoomNo ?? r.roomName ?? "").trim();
+
+      const roll = String(r.roll ?? r.RollNumber ?? r.rollNo ?? r.Roll ?? "").trim();
+      const codeVal = String(r.code ?? r.PaperCode ?? r.paperCode ?? r.Code ?? "").trim();
+      const room = String(r.room ?? r.RoomNo ?? r.roomName ?? r.Room ?? "").trim();
       if (!roll || !room) return;
+
       const uniq = `${normRoomKey(room)}__${roll}__${codeVal}`;
       if (seen.has(uniq)) return;
       seen.add(uniq);
-      out.push({ roll, code: codeVal, room, row: String(r.row ?? r.RowNo ?? "1"), bench: String(r.bench ?? r.BenchNo ?? "1") });
+      out.push({
+        roll,
+        code: codeVal,
+        room,
+        row: String(r.row ?? r.RowNo ?? "1"),
+        bench: String(r.bench ?? r.BenchNo ?? "1")
+      });
     };
 
-    const ingestStore = (raw) => {
-      if (!raw || typeof raw !== "object") return;
-      Object.entries(raw).forEach(([k, node]) => {
-        if (!node || typeof node !== "object") return;
-        const kl = String(k).trim().toLowerCase();
-        const isFrameMatch = kl === fkLower || kl.startsWith(fkLower + "_");
+    const walkAny = (node, dtHint = "", shHint = "", allowUnlabeled = false) => {
+      if (!node || typeof node !== "object") return;
+      if (Array.isArray(node)) {
+        node.forEach((item) => walkAny(item, dtHint, shHint, allowUnlabeled));
+        return;
+      }
 
-        if (isFrameMatch) {
-          const recs = node.records ?? node.items ?? node;
-          const walk = (obj) => {
-            if (!obj || typeof obj !== "object") return;
-            if (Array.isArray(obj)) return obj.forEach(walk);
-            if ((obj.RollNumber ?? obj.roll) !== undefined && (obj.RoomNo ?? obj.room) !== undefined) {
-              pushRec(obj, targetDate, targetShiftLower, true);
-              return;
-            }
-            Object.values(obj).forEach(walk);
-          };
-          walk(recs);
-          return;
+      const hasSeat =
+        (node.roll ?? node.RollNumber ?? node.rollNo ?? node.Roll) !== undefined &&
+        (node.room ?? node.RoomNo ?? node.roomName ?? node.Room) !== undefined;
+      if (hasSeat) {
+        addSeat(node, dtHint, shHint, allowUnlabeled);
+        return;
+      }
+
+      if (Array.isArray(node.records)) {
+        const dt = normDateISO(node.date ?? node.Date ?? dtHint);
+        const sh = normShift(node.shift ?? node.Shift ?? shHint).toLowerCase();
+        if (allowUnlabeled || ((!dt || dt === targetDate) && (!sh || sh === targetShiftLower))) {
+          node.records.forEach((item) => addSeat(item, dt || dtHint, sh || shHint, true));
         }
+        return;
+      }
 
-        if (Array.isArray(node.records)) {
-          node.records.forEach((x) => pushRec(x, node.date ?? node.Date ?? "", node.shift ?? node.Shift ?? "", false));
-        } else if ((node.RollNumber ?? node.roll) !== undefined && (node.RoomNo ?? node.room) !== undefined) {
-          pushRec(node, "", "", false);
+      Object.entries(node).forEach(([k, v]) => {
+        if (!v || typeof v !== "object") return;
+        const kl = String(k).trim().toLowerCase();
+        const isTargetFrameKey =
+          kl === fkLower ||
+          kl === `${targetDate}_${targetShiftLower}` ||
+          kl.startsWith(fkLower + "_");
+
+        if (isTargetFrameKey) {
+          walkAny(v, targetDate, targetShiftLower, true);
+        } else {
+          // Only descend if key looks like a date/shift matching target, or a generic container
+          const looksLikeOtherFrame = /^\d{4}-\d{2}-\d{2}[_|-]/.test(kl);
+          if (!looksLikeOtherFrame) {
+            walkAny(v, dtHint, shHint, allowUnlabeled);
+          }
         }
       });
     };
 
-    [plansSnap, legacySnap1, legacySnap2].forEach((snap) => {
-      if (snap?.exists()) ingestStore(snap.val());
+    snaps.forEach((snap, idx) => {
+      if (!snap?.exists()) return;
+      const p = candidatePaths[idx];
+      const isDirectFrame = p.endsWith(`/${fk}`) || p.endsWith(`/${fkLower}`) || p.endsWith(`/${targetDate}_${targetShiftLower}`);
+      walkAny(snap.val(), isDirectFrame ? targetDate : "", isDirectFrame ? targetShiftLower : "", isDirectFrame);
     });
 
     return out;
