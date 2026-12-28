@@ -13,6 +13,15 @@ import { loadEffectiveRoomsForFrame } from "./rooms.service.js";
 
 export { normDateISO as normalizeDateISO };
 
+function sanitizeDbKey(key) {
+  return String(key ?? "")
+    .trim()
+    .replace(/[.#$/[\]]/g, "_")
+    .replace(/\s+/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_|_$/g, "") || "room";
+}
+
 function userMatches(rowUser, targetUser) {
   const r = normUser(rowUser);
   const t = normUser(targetUser);
@@ -164,7 +173,6 @@ export async function loadSavedSeatingState(dateStr, shiftStr, usernameFilter = 
     records.push(norm);
   };
 
-  // 1. Check structured seatingPlans/{fk} AND flat seatingPlans rows
   if (allPlansSnap?.exists()) {
     const allPlans = allPlansSnap.val() || {};
     const fkLower = fk.toLowerCase();
@@ -181,7 +189,6 @@ export async function loadSavedSeatingState(dateStr, shiftStr, usernameFilter = 
       if (records.length) source = "seatingPlans";
     }
 
-    // Fallback: flat seatingPlans rows exported directly from Excel/GAS
     if (records.length === 0) {
       const allFlat = [];
       const userFlat = [];
@@ -205,7 +212,6 @@ export async function loadSavedSeatingState(dateStr, shiftStr, usernameFilter = 
     }
   }
 
-  // 2. Fallback: legacy Seating_State_Store
   if (records.length === 0) {
     const legacyRaw = legacySnap1?.exists() ? legacySnap1.val() : (legacySnap2?.exists() ? legacySnap2.val() : null);
     const allRows = [];
@@ -250,12 +256,18 @@ export async function saveSeatingPlanToRTDB({ date, shift, username, records, ro
     .map((r) => normalizeSeatingRecord(r))
     .filter(Boolean);
 
+  const safeRoomCopiesMap = {};
+  Object.entries(roomCopiesMap || {}).forEach(([roomKey, copies]) => {
+    const cleanKey = sanitizeDbKey(roomKey);
+    if (cleanKey) safeRoomCopiesMap[cleanKey] = Number(copies) || 1;
+  });
+
   await set(ref(rtdb, `centers/${code}/seatingPlans/${fk}`), {
     date: targetDate,
     shift: targetShift,
     username: user,
     records: cleanRecords,
-    roomCopiesMap: roomCopiesMap || {},
+    roomCopiesMap: safeRoomCopiesMap,
     updatedAt: new Date().toISOString()
   });
 
