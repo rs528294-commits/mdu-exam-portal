@@ -26,6 +26,15 @@ function fmtDate(iso) {
   return p.length === 3 && p[0].length === 4 ? `${p[2]}-${p[1]}-${p[0]}` : iso || "";
 }
 
+function sanitizeDbKey(key) {
+  return String(key ?? "")
+    .trim()
+    .replace(/[.#$/\[\]]/g, "_")
+    .replace(/\s+/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_|_$/g, "") || "staff";
+}
+
 function normName(n) {
   return String(n ?? "").replace(/\s+/g, " ").trim().toLowerCase();
 }
@@ -956,7 +965,9 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       staffMaster.forEach((s) => {
         const k = normName(s.name);
         if (checkedMap[k]) {
-          assignments[s.name] = {
+          const safeKey = sanitizeDbKey(s.name);
+          assignments[safeKey] = {
+            name: s.name,
             room: roomMap[k] || "On Duty",
             role: roleMap[k] || defaultRole(s.designation, shiftStrength),
             baseDesig: s.designation
