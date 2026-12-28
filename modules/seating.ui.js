@@ -586,6 +586,17 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     ["#seatSaveBtn", "#seatClearDbBtn", "#spAddRoomBtn", "#spClearBtn", "#stSaveMasterRoomBtn", "#stSaveShiftRoomBtn", "#stResetOvBtn"]
       .forEach((sel) => { container.querySelector(sel).disabled = isLocked; });
     renderCodeOrderPanel();
+
+    const savedBadge = container.querySelector("#seatSavedBadge");
+    if (savedBadge) {
+      if (seatingRecords.length) {
+        savedBadge.className = "badge badge-base";
+        savedBadge.textContent = isLocked ? `Saved & Locked (${seatingRecords.length})` : `Saved (${seatingRecords.length})`;
+      } else {
+        savedBadge.className = "badge badge-ov";
+        savedBadge.textContent = "No Plan";
+      }
+    }
   }
 
   async function syncLocksForActiveFrame(seq) {
@@ -746,10 +757,33 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
 
   container.querySelector("#seatSaveBtn").addEventListener("click", async () => {
     if (isLocked) return setErr("Module locked hai.");
-    const res = await saveSeatingPlanToRTDB({ date: activeDate, shift: activeShift, username, records: seatingRecords, roomCopiesMap });
-    planSource = "seatingPlans";
-    renderPreview();
-    setOk(`Seating plan saved (${res.count} seats).`);
+    if (!seatingRecords.length) return setErr("Save karne se pehle kam se kam 1 room add karein.");
+    const saveBtn = container.querySelector("#seatSaveBtn");
+    const prevText = saveBtn.textContent;
+    saveBtn.disabled = true;
+    saveBtn.textContent = "Saving...";
+    try {
+      const cleanCopies = {};
+      Object.entries(roomCopiesMap || {}).forEach(([k, v]) => {
+        if (k) cleanCopies[k] = Number(v) || 1;
+      });
+      const res = await saveSeatingPlanToRTDB({
+        date: activeDate,
+        shift: activeShift,
+        username,
+        records: seatingRecords,
+        roomCopiesMap: cleanCopies
+      });
+      planSource = "seatingPlans";
+      renderPreview();
+      applyLock();
+      setOk(`Seating plan saved (${res.count} seats).`);
+    } catch (e) {
+      setErr(e?.message || "Seating plan save nahi ho paya.");
+    } finally {
+      saveBtn.textContent = prevText;
+      saveBtn.disabled = isLocked;
+    }
   });
 
   container.querySelector("#seatLockBtn").addEventListener("click", async () => {
