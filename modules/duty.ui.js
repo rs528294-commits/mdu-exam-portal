@@ -69,6 +69,11 @@ function isDsRole(r) {
   return String(r || "").toLowerCase().includes("deputy superintendent");
 }
 
+function isAssistantRole(r) {
+  const x = String(r || "").toLowerCase().trim();
+  return x.includes("assistant") || x.includes("asstt");
+}
+
 function isChiefClerk(r) {
   return String(r || "").toLowerCase().includes("chief clerk");
 }
@@ -83,7 +88,7 @@ function getSeniorityRank(designation) {
   if (isChiefOnly(d)) return 1;
   if (isCentreOnly(d)) return 2;
   if (isDsRole(d)) return 3;
-  if (d.includes("assistant") || d.includes("asstt")) return 4;
+  if (isAssistantRole(d)) return 4;
   if (isChiefClerk(d)) return 5;
   if (isClerkRole(d)) return 6;
   if (d.includes("daftari") || d.includes("daftri")) return 7;
@@ -108,7 +113,7 @@ function isActualRoom(rm) {
 function getPrintPriority(role) {
   const r = String(role || "").toLowerCase().trim();
   if (r.includes("deputy superintendent") || r.includes("dy. supdt")) return 1;
-  if (r.includes("assistant") || r.includes("asstt")) return 2;
+  if (isAssistantRole(r)) return 2;
   if (r === "clerk" || r.includes("centre clerk") || r.includes("center clerk")) return 3;
   if (r.includes("daftari") || r.includes("daftri")) return 4;
   if (r.includes("waterman") || r.includes("water")) return 5;
@@ -264,7 +269,6 @@ function extractSeatingRecordsFromRaw(raw, targetDate, targetShift) {
   }
 
   if (typeof raw === "object") {
-    // 1. Direct frame node (e.g., seatingPlans/{fk})
     const recsNode = raw.records ?? raw.items;
     if (recsNode && typeof recsNode === "object") {
       if (Array.isArray(recsNode)) recsNode.forEach(pushRec);
@@ -272,7 +276,6 @@ function extractSeatingRecordsFromRaw(raw, targetDate, targetShift) {
       return list;
     }
 
-    // 2. Match exact frame key inside seatingPlans / Seating_State_Store
     const matchedFrame = Object.entries(raw).find(([k]) => String(k).trim().toLowerCase() === fkLower)?.[1];
     if (matchedFrame && typeof matchedFrame === "object") {
       const recs = matchedFrame.records ?? matchedFrame.items ?? matchedFrame;
@@ -281,7 +284,6 @@ function extractSeatingRecordsFromRaw(raw, targetDate, targetShift) {
       if (list.length) return list;
     }
 
-    // 3. Flat legacy rows: only when Date & Shift explicitly match target
     const walk = (node) => {
       if (!node || typeof node !== "object") return;
       if (Array.isArray(node)) return node.forEach(walk);
@@ -504,31 +506,54 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       .map((s, idx) => {
         const k = normName(s.name);
         const effRole = roleMap[k] || defaultRole(s.designation, shiftStrength);
-        return { name: s.name, effRole, room: (roomMap[k] || "").trim(), pri: getPrintPriority(effRole), idx };
+        return {
+          name: s.name,
+          effRole,
+          isAssistant: isAssistantRole(effRole),
+          room: (roomMap[k] || "").trim(),
+          pri: getPrintPriority(effRole),
+          idx
+        };
       })
       .sort((a, b) => a.pri - b.pri || a.idx - b.idx);
 
     let rowsHtml = "";
     const done = new Set();
     let sr = 1;
+
     entries.forEach((e, i) => {
       if (done.has(i)) return;
+
+      // Merge Room & Candidates columns only for Assistant teachers sharing the same actual room
       const group = [e];
       done.add(i);
-      if (isActualRoom(e.room)) {
+      if (e.isAssistant && isActualRoom(e.room)) {
+        const eRoomKey = normRoomKey(e.room);
         for (let j = i + 1; j < entries.length; j++) {
-          if (!done.has(j) && normRoomKey(entries[j].room) === normRoomKey(e.room)) {
+          if (
+            !done.has(j) &&
+            entries[j].isAssistant &&
+            isActualRoom(entries[j].room) &&
+            normRoomKey(entries[j].room) === eRoomKey
+          ) {
             done.add(j);
             group.push(entries[j]);
           }
         }
       }
-      const cand = isActualRoom(e.room) ? (roomSeatCount(e.room) || "") : "";
+
+      const canMergeRoom = e.isAssistant && isActualRoom(e.room) && group.length > 1;
+      const candVal = e.isAssistant && isActualRoom(e.room) ? (roomSeatCount(e.room) || "") : "";
+
       group.forEach((g, k) => {
-        const mergeTd = k === 0
-          ? `<td ${group.length > 1 ? `rowspan="${group.length}"` : ""}><b>${esc(g.room || "On Duty")}</b></td><td ${group.length > 1 ? `rowspan="${group.length}"` : ""}><b>${cand}</b></td>`
-          : "";
-        rowsHtml += `<tr style="height:40px;"><td><b>${sr++}</b></td><td style="text-align:left;padding-left:8px;"><b>${esc(g.name)}</b></td><td>${esc(g.effRole)}</td>${mergeTd}<td></td></tr>`;
+        const roomTd = canMergeRoom
+          ? (k === 0 ? `<td rowspan="${group.length}"><b>${esc(g.room)}</b></td>` : "")
+          : `<td><b>${esc(g.room || "On Duty")}</b></td>`;
+        const candTd = canMergeRoom
+          ? (k === 0 ? `<td rowspan="${group.length}"><b>${candVal}</b></td>` : "")
+          : `<td><b>${candVal}</b></td>`;
+
+        rowsHtml += `<tr style="height:40px;"><td><b>${sr++}</b></td><td style="text-align:left;padding-left:8px;"><b>${esc(g.name)}</b></td><td>${esc(g.effRole)}</td>${roomTd}${candTd}<td></td></tr>`;
       });
     });
 
@@ -587,7 +612,8 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
               const active = Boolean(checkedMap[k]);
               const eff = roleMap[k] || defaultRole(s.designation, shiftStrength);
               const rm = resolveRoomOptionValue(roomMap[k] || "");
-              const cnt = active && isActualRoom(rm) ? roomSeatCount(rm) : 0;
+              const showCand = active && isAssistantRole(eff) && isActualRoom(rm);
+              const cnt = showCand ? roomSeatCount(rm) : 0;
               return `
                 <tr class="${active ? "memo-row-stray" : ""}">
                   <td style="text-align:center;"><input type="checkbox" class="duty-chk dt-act" data-i="${idx}" ${active ? "checked" : ""} ${isLocked ? "disabled" : ""} /></td>
@@ -595,7 +621,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
                   <td>${esc(s.designation)}</td>
                   <td><select class="dt-role" data-i="${idx}" ${!active || isLocked ? "disabled" : ""}>${ROLES.map((r) => `<option value="${r}" ${eff === r ? "selected" : ""}>${r}</option>`).join("")}</select></td>
                   <td><select class="dt-room" data-i="${idx}" data-val="${esc(rm)}" ${!active || isLocked ? "disabled" : ""}>${roomOpts}</select></td>
-                  <td>${active && isActualRoom(rm) ? `<b>${cnt}</b>` : "-"}</td>
+                  <td>${showCand ? `<b>${cnt}</b>` : "-"}</td>
                 </tr>
               `;
             }).join("")}
@@ -628,7 +654,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       if (!checkedMap[k]) return;
       const r = roleMap[k] || defaultRole(s.designation, shiftStrength);
       if (isChiefOnly(r)) chief++; else if (isCentreOnly(r)) centre++; else if (isDsRole(r)) ds++;
-      else if (isChiefClerk(r)) cc++; else if (r === "Assistant") asstt++; else other++;
+      else if (isChiefClerk(r)) cc++; else if (isAssistantRole(r)) asstt++; else other++;
     });
     container.querySelector("#dutyRoleSummary").innerHTML = `
       <span>Chief: <b>${chief}</b></span><span>Centre: <b>${centre}</b></span><span>DS: <b>${ds}</b></span>
