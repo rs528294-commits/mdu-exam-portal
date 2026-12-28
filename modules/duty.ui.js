@@ -469,8 +469,8 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     renderAll();
   }
 
-  const ROLES = ["Chief Superintendent", "Center Superintendent", "Deputy Superintendent", "Assistant", "Chief Clerk", "Clerk", "Daftari", "Waterman", "Sweeper", "Chowkidar"];
-
+  const ROLES = ["Chief Superintendent", "Center Superintendent", "Deputy Superintendent", "Assistant", "Chief Clerk", "Centre Clerk", "Daftari", "Waterman", "Sweeper", "Chowkidar"];
+  
   function buildEc23Html() {
     const prof = window.mduPortal?.getProfile?.() || {};
     const college = (prof.collegeName || "GOVT. COLLEGE SAMPLA").toUpperCase();
