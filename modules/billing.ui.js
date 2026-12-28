@@ -205,9 +205,9 @@ function flattenDutyPlansNode(raw) {
     const assigns = node.assignments || node.dutyAssignments || {};
     if (assigns && typeof assigns === "object") {
       Object.entries(assigns).forEach(([name, val]) => {
-        const cleanName = String(name || "").replace(/\s+/g, " ").trim();
-        if (!cleanName || !date) return;
         const obj = typeof val === "object" && val !== null ? val : { room: String(val || "") };
+        const cleanName = String(obj.name ?? obj.StaffName ?? name ?? "").replace(/\s+/g, " ").trim();
+        if (!cleanName || !date) return;
         out.push({
           date,
           shift,
@@ -338,7 +338,7 @@ export function mountBillingModule(container, ctx = {}) {
       }
     } catch (_) {}
     if (!fromEl.value) fromEl.value = "2026-12-11";
-    if (!toEl.value) toEl.value = "2026-12-26";
+    if (!toEl.value) toEl.value = "2026-12-31";
   }
 
   async function readCentreDutyAndStaff() {
@@ -378,11 +378,19 @@ export function mountBillingModule(container, ctx = {}) {
       container.querySelector("#billLockBtn").textContent = isLocked ? "Unlock Module" : "Lock Module";
     }
 
-    let records = [];
-    if (rosterSnap?.exists()) records = flattenDutyRosterNode(rosterSnap.val());
-    if (!records.length && assignSnap?.exists()) records = flattenDutyAssignmentsNode(assignSnap.val());
-    if (!records.length && plansSnap?.exists()) records = flattenDutyPlansNode(plansSnap.val());
-    if (!records.length && legacySnap?.exists()) records = flattenDutyRosterNode(legacySnap.val());
+    const mergedRecs = new Map();
+    const pushRecs = (list) => {
+      (list || []).forEach((r) => {
+        if (!r || !r.date || !r.name) return;
+        const k = `${r.date}||${r.shift}||${normName(r.name)}`;
+        if (!mergedRecs.has(k)) mergedRecs.set(k, r);
+      });
+    };
+    if (plansSnap?.exists()) pushRecs(flattenDutyPlansNode(plansSnap.val()));
+    if (rosterSnap?.exists()) pushRecs(flattenDutyRosterNode(rosterSnap.val()));
+    if (assignSnap?.exists()) pushRecs(flattenDutyAssignmentsNode(assignSnap.val()));
+    if (legacySnap?.exists()) pushRecs(flattenDutyRosterNode(legacySnap.val()));
+    const records = [...mergedRecs.values()];
 
     const answerStrength = {};
     if (ansSnap?.exists()) {
@@ -972,7 +980,7 @@ export function mountBillingModule(container, ctx = {}) {
     saveRangeLocal();
     const mode = btn.dataset.m;
     const fDate = normDateISO(fromEl.value) || "2026-12-11";
-    const tDate = normDateISO(toEl.value) || "2026-12-26";
+    const tDate = normDateISO(toEl.value) || "2026-12-31";
     const { records, staffList, answerStrength, benExact, benLoose } = await readCentreDutyAndStaff();
     const bundle = buildBundle(records, staffList, answerStrength, fDate, tDate, benExact, benLoose);
     if (!bundle) return setErr(`Selected range mein koi duty record nahi mila (Total RTDB duty rows read: ${records.length}).`);
