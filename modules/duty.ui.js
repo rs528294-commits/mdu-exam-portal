@@ -213,6 +213,11 @@ function parseDutyFromNode(node, targetDate, targetShift) {
   let foundRecord = false;
   if (!node || typeof node !== "object") return { dutyMap, foundRecord };
 
+  const nodeDate = normDateISO(node.date ?? node.Date ?? "");
+  const nodeShift = node.shift ?? node.Shift ? normShift(node.shift ?? node.Shift).toLowerCase() : "";
+  if (nodeDate && nodeDate !== targetDate) return { dutyMap, foundRecord: false };
+  if (nodeShift && nodeShift !== normShift(targetShift).toLowerCase()) return { dutyMap, foundRecord: false };
+
   const assignContainer = node.assignments || node.dutyAssignments || node.records || node.rows;
   if (assignContainer && typeof assignContainer === "object") {
     foundRecord = true;
@@ -225,6 +230,10 @@ function parseDutyFromNode(node, targetDate, targetShift) {
     if (Array.isArray(assignContainer)) {
       assignContainer.forEach((item) => {
         if (!item || typeof item !== "object") return;
+        const rDate = normDateISO(item.Date ?? item.date ?? "");
+        const rShift = item.Shift ?? item.shift ? normShift(item.Shift ?? item.shift).toLowerCase() : "";
+        if (rDate && rDate !== targetDate) return;
+        if (rShift && rShift !== normShift(targetShift).toLowerCase()) return;
         putEntry(item.name ?? item.StaffName ?? item.staffName ?? item["Staff Name"], item);
       });
     } else {
@@ -238,9 +247,9 @@ function parseDutyFromNode(node, targetDate, targetShift) {
     if (Array.isArray(obj)) return obj.forEach(walk);
     const name = obj.StaffName ?? obj.staffName ?? obj["Staff Name"] ?? obj.name;
     if (name) {
-      const rDate = normDateISO(obj.Date ?? obj.date ?? obj.examDate ?? targetDate);
-      const rShift = normShift(obj.Shift ?? obj.shift ?? targetShift);
-      if (rDate === targetDate && rShift.toLowerCase() === targetShift.toLowerCase()) {
+      const rDate = normDateISO(obj.Date ?? obj.date ?? obj.examDate ?? "");
+      const rShift = normShift(obj.Shift ?? obj.shift ?? "").toLowerCase();
+      if (rDate === targetDate && rShift === normShift(targetShift).toLowerCase()) {
         foundRecord = true;
         const parsed = parseDutyEntryValue(name, obj);
         const k = normName(parsed.displayName);
@@ -252,74 +261,6 @@ function parseDutyFromNode(node, targetDate, targetShift) {
   };
   walk(node);
   return { dutyMap, foundRecord };
-}
-
-function extractSeatingRecordsFromRaw(raw, targetDate, targetShift) {
-  if (!raw) return [];
-  const list = [];
-  const seen = new Set();
-  const fkLower = makeFrameKey(targetDate, targetShift).toLowerCase();
-  const tShiftLower = normShift(targetShift).toLowerCase();
-
-  const pushRec = (r) => {
-    if (!r || typeof r !== "object") return;
-    const roll = String(r.roll ?? r.RollNumber ?? r.rollNo ?? "").trim();
-    const code = String(r.code ?? r.PaperCode ?? r.paperCode ?? "").trim();
-    const room = String(r.room ?? r.RoomNo ?? r.roomName ?? "").trim();
-    if (!roll || !room) return;
-    const uniq = `${normRoomKey(room)}__${roll}__${code}`;
-    if (seen.has(uniq)) return;
-    seen.add(uniq);
-    list.push({
-      roll,
-      code,
-      room,
-      row: String(r.row ?? r.RowNo ?? "1"),
-      bench: String(r.bench ?? r.BenchNo ?? "1")
-    });
-  };
-
-  if (Array.isArray(raw)) {
-    raw.forEach((item) => {
-      if (!item || typeof item !== "object") return;
-      const dt = normDateISO(item.Date ?? item.date ?? "");
-      const sh = normShift(item.Shift ?? item.shift ?? "").toLowerCase();
-      if ((!dt || dt === targetDate) && (!sh || sh === tShiftLower)) pushRec(item);
-    });
-    return list;
-  }
-
-  if (typeof raw === "object") {
-    const recsNode = raw.records ?? raw.items;
-    if (recsNode && typeof recsNode === "object") {
-      if (Array.isArray(recsNode)) recsNode.forEach(pushRec);
-      else Object.values(recsNode).forEach(pushRec);
-      return list;
-    }
-
-    const matchedFrame = Object.entries(raw).find(([k]) => String(k).trim().toLowerCase() === fkLower)?.[1];
-    if (matchedFrame && typeof matchedFrame === "object") {
-      const recs = matchedFrame.records ?? matchedFrame.items ?? matchedFrame;
-      if (Array.isArray(recs)) recs.forEach(pushRec);
-      else if (typeof recs === "object") Object.values(recs).forEach(pushRec);
-      if (list.length) return list;
-    }
-
-    const walk = (node) => {
-      if (!node || typeof node !== "object") return;
-      if (Array.isArray(node)) return node.forEach(walk);
-      const hasSeat = (node.RollNumber ?? node.roll) !== undefined && (node.RoomNo ?? node.room) !== undefined;
-      if (hasSeat) {
-        const dt = normDateISO(node.Date ?? node.date ?? "");
-        const sh = normShift(node.Shift ?? node.shift ?? "").toLowerCase();
-        if (dt === targetDate && sh === tShiftLower) pushRec(node);
-        return;
-      }
-      Object.values(node).forEach(walk);
-    };
-    walk(raw);
-  }
-  return list;
 }
 
 export function mountDutyBoard(container, { username, frame, onCounts }) {
@@ -445,9 +386,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       if (normRoomKey(r.room) === tKey) {
         const roll = String(r.roll ?? r.RollNumber ?? "").trim();
         const codeVal = String(r.code ?? r.PaperCode ?? "").trim();
-        const rowVal = String(r.row ?? r.RowNo ?? "").trim();
-        const benchVal = String(r.bench ?? r.BenchNo ?? "").trim();
-        seen.add(roll ? `${roll}_${codeVal}` : `${rowVal}_${benchVal}`);
+        seen.add(`${roll}_${codeVal}`);
       }
     });
     return seen.size;
@@ -685,7 +624,8 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
   }
 
   async function loadSavedDutyForFrame(code, dateStr, shiftStr) {
-    const fk = makeFrameKey(dateStr, shiftStr).toLowerCase();
+    const targetDate = normDateISO(dateStr);
+    const fkLower = makeFrameKey(targetDate, shiftStr).toLowerCase();
     const paths = [
       `centers/${code}/dutyPlans`,
       `centers/${code}/Duty_State_Store`,
@@ -700,54 +640,35 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     const combined = {};
     let foundAny = false;
 
-    const mergeRes = (res) => {
-      if (res.foundRecord) foundAny = true;
-      Object.entries(res.dutyMap || {}).forEach(([k, v]) => {
-        if (!combined[k]) combined[k] = v;
-      });
-    };
-
     snaps.forEach((snap) => {
       if (!snap?.exists()) return;
       const val = snap.val();
-      if (val && typeof val === "object" && !Array.isArray(val)) {
-        const matched = Object.entries(val).find(([k]) => String(k).trim().toLowerCase() === fk)?.[1];
-        if (matched) mergeRes(parseDutyFromNode(matched, dateStr, shiftStr));
+      if (!val || typeof val !== "object") return;
+
+      if (Array.isArray(val)) {
+        const res = parseDutyFromNode(val, targetDate, shiftStr);
+        if (res.foundRecord) foundAny = true;
+        Object.entries(res.dutyMap).forEach(([k, v]) => { if (!combined[k]) combined[k] = v; });
+        return;
       }
-      if (!Object.keys(combined).length) mergeRes(parseDutyFromNode(val, dateStr, shiftStr));
+
+      const matched = Object.entries(val).find(([k]) => String(k).trim().toLowerCase() === fkLower)?.[1];
+      if (matched) {
+        const res = parseDutyFromNode(matched, targetDate, shiftStr);
+        if (res.foundRecord) foundAny = true;
+        Object.entries(res.dutyMap).forEach(([k, v]) => { if (!combined[k]) combined[k] = v; });
+      }
     });
 
     return { dutyMap: combined, foundRecord: foundAny };
   }
 
-  async function loadSeatingFallback(code, dateStr, shiftStr, dayData) {
-    const lookup = { byRollCode: dayData?.byRollCode, byCode: dayData?.byCode };
-    const saved = await loadSavedSeatingState(dateStr, shiftStr, username, lookup).catch(() => null);
-    if (Array.isArray(saved?.records) && saved.records.length) return saved.records;
-
-    const fk = makeFrameKey(dateStr, shiftStr);
-    const paths = [
-      `centers/${code}/seatingPlans/${fk}`,
-      `centers/${code}/seatingPlans`,
-      `centers/${code}/Seating_State_Store`,
-      `centers/${code}/seating_state_store`
-    ];
-    for (const p of paths) {
-      const snap = await get(ref(rtdb, p)).catch(() => null);
-      if (snap?.exists()) {
-        const recs = extractSeatingRecordsFromRaw(snap.val(), dateStr, shiftStr);
-        if (recs.length) return recs;
-      }
-    }
-    return [];
-  }
-
-  async function syncLocks() {
+  async function syncLocks(seq) {
     if (lastLocksRaw) { isLocked = extractDutyLock(lastLocksRaw, activeDate, activeShift); applyLockBadge(); }
     try {
       const code = await getMyCentreCode();
       const snap = await get(ref(rtdb, `centers/${code}/locks`));
-      if (destroyed) return;
+      if (destroyed || (seq !== undefined && seq !== loadSeq)) return;
       lastLocksRaw = snap.exists() ? snap.val() : null;
       isLocked = extractDutyLock(lastLocksRaw, activeDate, activeShift);
       renderAll();
@@ -756,12 +677,26 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
 
   async function loadFrameData() {
     const seq = ++loadSeq;
-    dateEl.value = activeDate; shiftEl.value = activeShift;
-    container.querySelector("#dutyFrameBadge").textContent = `${fmtDate(activeDate)} (${activeShift})`;
+    const targetDate = activeDate;
+    const targetShift = activeShift;
+
+    // Immediately reset frame-specific state to prevent stale/cross-date bleed
+    checkedMap = {};
+    roomMap = {};
+    roleMap = {};
+    seatingRecords = [];
+    shiftStrength = 0;
+    hasSavedDuty = false;
+
+    dateEl.value = targetDate;
+    shiftEl.value = targetShift;
+    container.querySelector("#dutyFrameBadge").textContent = `${fmtDate(targetDate)} (${targetShift})`;
     setErr("");
 
     try {
       const code = await getMyCentreCode();
+      if (destroyed || seq !== loadSeq) return;
+
       if (!staffMaster.length) {
         const fetchedStaff = await loadStaffFallback(code);
         if (destroyed || seq !== loadSeq) return;
@@ -769,15 +704,18 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       }
 
       const [dayData, savedBundle] = await Promise.all([
-        loadExamDayStudents(activeDate, activeShift, username),
-        loadSavedDutyForFrame(code, activeDate, activeShift)
+        loadExamDayStudents(targetDate, targetShift, username),
+        loadSavedDutyForFrame(code, targetDate, targetShift)
       ]);
       if (destroyed || seq !== loadSeq) return;
 
       shiftStrength = (dayData.students || []).length;
       onCounts?.({ students: shiftStrength });
-      seatingRecords = await loadSeatingFallback(code, activeDate, activeShift, dayData);
+
+      const lookup = { byRollCode: dayData.byRollCode, byCode: dayData.byCode };
+      const savedSeating = await loadSavedSeatingState(targetDate, targetShift, username, lookup).catch(() => null);
       if (destroyed || seq !== loadSeq) return;
+      seatingRecords = Array.isArray(savedSeating?.records) ? savedSeating.records : [];
 
       const savedDuty = savedBundle.dutyMap || {};
       const looseDuty = new Map();
@@ -794,22 +732,30 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       });
       staffMaster = sortStaffBySeniority(mergedStaff);
 
-      checkedMap = {}; roomMap = {}; roleMap = {};
+      const nextChecked = {};
+      const nextRoom = {};
+      const nextRole = {};
       staffMaster.forEach((s) => {
         const k = normName(s.name);
         const hit = savedDuty[k] || looseDuty.get(looseNameKey(s.name));
         if (hit) {
-          checkedMap[k] = true;
-          roomMap[k] = hit.room || "";
-          roleMap[k] = hit.role || defaultRole(s.designation, shiftStrength);
+          nextChecked[k] = true;
+          nextRoom[k] = hit.room || "";
+          nextRole[k] = hit.role || defaultRole(s.designation, shiftStrength);
         } else {
-          checkedMap[k] = false;
-          roomMap[k] = "";
-          roleMap[k] = defaultRole(s.designation, shiftStrength);
+          nextChecked[k] = false;
+          nextRoom[k] = "";
+          nextRole[k] = defaultRole(s.designation, shiftStrength);
         }
       });
 
-      await syncLocks();
+      if (destroyed || seq !== loadSeq) return;
+      checkedMap = nextChecked;
+      roomMap = nextRoom;
+      roleMap = nextRole;
+
+      await syncLocks(seq);
+      if (destroyed || seq !== loadSeq) return;
       renderAll();
     } catch (e) {
       if (!destroyed && seq === loadSeq) setErr(e.message || "Load failed.");
@@ -823,9 +769,14 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
   });
 
   container.querySelector("#dutySyncRoomsBtn").addEventListener("click", async () => {
+    const seq = loadSeq;
     const code = await getMyCentreCode();
     const dayData = await loadExamDayStudents(activeDate, activeShift, username);
-    seatingRecords = await loadSeatingFallback(code, activeDate, activeShift, dayData);
+    if (destroyed || seq !== loadSeq) return;
+    const lookup = { byRollCode: dayData.byRollCode, byCode: dayData.byCode };
+    const savedSeating = await loadSavedSeatingState(activeDate, activeShift, username, lookup).catch(() => null);
+    if (destroyed || seq !== loadSeq) return;
+    seatingRecords = Array.isArray(savedSeating?.records) ? savedSeating.records : [];
     renderAll();
     setOk(`Room strength synced (${seatingRecords.length} seats).`);
   });
@@ -900,7 +851,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
         }
       } catch (_) {}
     }
-    await syncLocks();
+    await syncLocks(loadSeq);
   });
 
   container.querySelector("#dutyChiefSelect").addEventListener("change", (e) => applyCommandChoice("CHIEF", e.target.value));
@@ -961,8 +912,11 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
   if (window.mduPortal?.onFrameChange) {
     unsubFrame = window.mduPortal.onFrameChange((next) => {
       if (next.view && next.view !== "duty") return;
-      activeDate = normDateISO(next.date) || activeDate;
-      activeShift = normShift(next.shift || activeShift);
+      const nextDate = normDateISO(next.date) || activeDate;
+      const nextShift = normShift(next.shift || activeShift);
+      if (nextDate === activeDate && nextShift === activeShift) return;
+      activeDate = nextDate;
+      activeShift = nextShift;
       loadFrameData();
     });
   }
