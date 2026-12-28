@@ -944,22 +944,42 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
   });
 
   container.querySelector("#dutySaveBtn").addEventListener("click", async () => {
-    if (isLocked) return setErr("Duty module locked hai.");
-    const code = await getMyCentreCode();
-    const fk = makeFrameKey(activeDate, activeShift);
-    const assignments = {};
-    staffMaster.forEach((s) => {
-      const k = normName(s.name);
-      if (checkedMap[k]) {
-        assignments[s.name] = { room: roomMap[k] || "On Duty", role: roleMap[k] || defaultRole(s.designation, shiftStrength), baseDesig: s.designation };
-      }
-    });
-    await set(ref(rtdb, `centers/${code}/dutyPlans/${fk}`), {
-      username: userKey, date: activeDate, shift: activeShift, shiftStrength, assignments, updatedAt: new Date().toISOString()
-    });
-    hasSavedDuty = true;
-    renderAll();
-    setOk(`Duty roster saved (${Object.keys(assignments).length} staff).`);
+    if (isLocked) return setErr("Duty module locked hai. Pehle Unlock Module dabayein.");
+    const saveBtn = container.querySelector("#dutySaveBtn");
+    const prevText = saveBtn.textContent;
+    saveBtn.disabled = true;
+    saveBtn.textContent = "Saving...";
+    try {
+      const code = await getMyCentreCode();
+      const fk = makeFrameKey(activeDate, activeShift);
+      const assignments = {};
+      staffMaster.forEach((s) => {
+        const k = normName(s.name);
+        if (checkedMap[k]) {
+          assignments[s.name] = {
+            room: roomMap[k] || "On Duty",
+            role: roleMap[k] || defaultRole(s.designation, shiftStrength),
+            baseDesig: s.designation
+          };
+        }
+      });
+      await set(ref(rtdb, `centers/${code}/dutyPlans/${fk}`), {
+        username: userKey,
+        date: activeDate,
+        shift: activeShift,
+        shiftStrength,
+        assignments,
+        updatedAt: new Date().toISOString()
+      });
+      hasSavedDuty = true;
+      renderAll();
+      setOk(`Duty roster saved (${Object.keys(assignments).length} staff).`);
+    } catch (e) {
+      setErr(e?.message || "Duty roster save nahi ho paya.");
+    } finally {
+      saveBtn.textContent = prevText;
+      saveBtn.disabled = isLocked;
+    }
   });
 
   container.querySelector("#dutyLockBtn").addEventListener("click", async () => {
