@@ -231,6 +231,7 @@ function parseDutyFromNode(node, targetDate, targetShift) {
 function extractSeatingRecordsFromRaw(raw, targetDate, targetShift) {
   if (!raw) return [];
   const list = [];
+  const seen = new Set();
   const fkLower = makeFrameKey(targetDate, targetShift).toLowerCase();
 
   const pushRec = (r) => {
@@ -239,33 +240,62 @@ function extractSeatingRecordsFromRaw(raw, targetDate, targetShift) {
     const code = String(r.code ?? r.PaperCode ?? r.paperCode ?? "").trim();
     const room = String(r.room ?? r.RoomNo ?? r.roomName ?? "").trim();
     if (!roll || !room) return;
-    list.push({ roll, code, room, row: String(r.row ?? r.RowNo ?? "1"), bench: String(r.bench ?? r.BenchNo ?? "1") });
+    const uniq = `${normRoomKey(room)}__${roll}__${code}`;
+    if (seen.has(uniq)) return;
+    seen.add(uniq);
+    list.push({
+      roll,
+      code,
+      room,
+      row: String(r.row ?? r.RowNo ?? "1"),
+      bench: String(r.bench ?? r.BenchNo ?? "1")
+    });
   };
 
   if (Array.isArray(raw)) {
     raw.forEach((item) => {
       if (!item || typeof item !== "object") return;
-      const dt = normDateISO(item.Date ?? item.date ?? targetDate);
-      const sh = normShift(item.Shift ?? item.shift ?? targetShift);
+      const dt = normDateISO(item.Date ?? item.date ?? "");
+      const sh = normShift(item.Shift ?? item.shift ?? "");
       if (dt === targetDate && sh.toLowerCase() === targetShift.toLowerCase()) pushRec(item);
     });
     return list;
   }
 
   if (typeof raw === "object") {
+    // 1. Direct frame node (e.g., passed centers/{code}/seatingPlans/{fk})
+    if (raw.records || raw.items) {
+      const dt = normDateISO(raw.date ?? raw.Date ?? targetDate);
+      const sh = normShift(raw.shift ?? raw.Shift ?? targetShift);
+      if (dt === targetDate && sh.toLowerCase() === targetShift.toLowerCase()) {
+        const recs = raw.records || raw.items;
+        if (Array.isArray(recs)) recs.forEach(pushRec);
+        else if (typeof recs === "object") Object.values(recs).forEach(pushRec);
+      }
+      return list;
+    }
+
+    // 2. Match exact frame key inside seatingPlans
     const matchedFrame = Object.entries(raw).find(([k]) => String(k).trim().toLowerCase() === fkLower)?.[1];
     if (matchedFrame && typeof matchedFrame === "object") {
       const recs = matchedFrame.records || matchedFrame.items || matchedFrame;
       if (Array.isArray(recs)) recs.forEach(pushRec);
       else if (typeof recs === "object") Object.values(recs).forEach(pushRec);
-      if (list.length) return list;
+      return list;
     }
+
+    // 3. Flat rows: ONLY include rows that explicitly match targetDate & targetShift
     Object.values(raw).forEach((item) => {
       if (!item || typeof item !== "object") return;
+      const rawDt = item.Date ?? item.date ?? "";
+      const rawSh = item.Shift ?? item.shift ?? "";
+      if (!rawDt || !rawSh) return;
+      const dt = normDateISO(rawDt);
+      const sh = normShift(rawSh);
+      if (dt !== targetDate || sh.toLowerCase() !== targetShift.toLowerCase()) return;
+
       if (Array.isArray(item.records)) {
-        const dt = normDateISO(item.date ?? item.Date ?? targetDate);
-        const sh = normShift(item.shift ?? item.Shift ?? targetShift);
-        if (dt === targetDate && sh.toLowerCase() === targetShift.toLowerCase()) item.records.forEach(pushRec);
+        item.records.forEach(pushRec);
       } else {
         pushRec(item);
       }
@@ -664,13 +694,16 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     if (saved?.records?.length) return saved.records;
 
     const fk = makeFrameKey(dateStr, shiftStr);
-    const paths = [`centers/${code}/seatingPlans/${fk}`, `centers/${code}/seatingPlans`];
-    for (const p of paths) {
-      const snap = await get(ref(rtdb, p)).catch(() => null);
-      if (snap?.exists()) {
-        const recs = extractSeatingRecordsFromRaw(snap.val(), dateStr, shiftStr);
-        if (recs.length) return recs;
-      }
+    const snapExact = await get(ref(rtdb, `centers/${code}/seatingPlans/${fk}`)).catch(() => null);
+    if (snapExact?.exists()) {
+      const recs = extractSeatingRecordsFromRaw(snapExact.val(), dateStr, shiftStr);
+      if (recs.length) return recs;
+    }
+
+    const snapAll = await get(ref(rtdb, `centers/${code}/seatingPlans`)).catch(() => null);
+    if (snapAll?.exists()) {
+      const recs = extractSeatingRecordsFromRaw(snapAll.val(), dateStr, shiftStr);
+      if (recs.length) return recs;
     }
     return [];
   }
