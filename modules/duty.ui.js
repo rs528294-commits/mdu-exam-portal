@@ -59,6 +59,7 @@ function normRoomKey(r) {
 function normRole(r) {
   const s = String(r || "").trim();
   if (!s || s === "Asstt.") return "Assistant";
+  if (s.toLowerCase() === "clerk") return "Centre Clerk";
   return s;
 }
 
