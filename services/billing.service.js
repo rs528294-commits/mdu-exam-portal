@@ -15,6 +15,10 @@ function userMatches(rowUser, targetUser) {
   return r === t;
 }
 
+function normName(n) {
+  return String(n ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+}
+
 export function isSundayISO(isoDate) {
   const p = String(isoDate || "").split("-");
   if (p.length !== 3) return false;
@@ -71,14 +75,62 @@ function normalizeCat2Role(roleStr) {
   return r.toUpperCase();
 }
 
+function collectDutyRecordsFromSources(snaps, tUser) {
+  const merged = new Map();
+
+  const addRec = (rec) => {
+    if (!rec || !rec.date || !rec.name) return;
+    const key = `${rec.date}||${rec.shift}||${normName(rec.name)}`;
+    if (!merged.has(key)) merged.set(key, rec);
+  };
+
+  snaps.forEach((snap) => {
+    if (!snap?.exists()) return;
+    const raw = snap.val() || {};
+    if (!raw || typeof raw !== "object") return;
+
+    Object.entries(raw).forEach(([fk, node]) => {
+      if (!node || typeof node !== "object") return;
+      if (!userMatches(node.username ?? node.Username ?? "", tUser)) return;
+      const parts = String(fk).split("_");
+      const dStr = normDateISO(node.date ?? node.Date ?? parts[0]);
+      if (!dStr) return;
+      const sh = normShift(node.shift ?? node.Shift ?? parts.slice(1).join("_") ?? "Morning");
+      const sStr = Number(node.shiftStrength ?? node.ShiftStrength ?? 0) || 0;
+
+      const assigns = node.assignments || node.dutyAssignments || {};
+      if (assigns && typeof assigns === "object") {
+        Object.entries(assigns).forEach(([staffKey, item]) => {
+          const obj = typeof item === "object" && item !== null ? item : { room: String(item || "") };
+          const cleanName = String(obj.name ?? obj.StaffName ?? staffKey ?? "").replace(/\s+/g, " ").trim();
+          if (!cleanName) return;
+          addRec({
+            date: dStr,
+            shift: sh,
+            strength: sStr,
+            name: cleanName,
+            room: String(obj.room ?? obj.RoomAssigned ?? "").trim(),
+            role: String(obj.role ?? obj.EffectiveRole ?? obj.baseDesig ?? "Assistant").trim(),
+            baseDesig: String(obj.baseDesig ?? obj.BaseDesignation ?? obj.role ?? "Assistant").trim()
+          });
+        });
+      }
+    });
+  });
+
+  return [...merged.values()];
+}
+
 export async function loadBillingDatesAndStaff({ username, fromDate, toDate } = {}) {
   const code = await getMyCentreCode();
   const tUser = username || getMyUsername();
   const fStr = normDateISO(fromDate);
   const tStr = normDateISO(toDate);
 
-  const [dutySnap, staffSnap] = await Promise.all([
+  const [plansSnap, dutySnap, legacySnap, staffSnap] = await Promise.all([
+    get(ref(rtdb, `centers/${code}/dutyPlans`)).catch(() => null),
     get(ref(rtdb, `centers/${code}/duty`)).catch(() => null),
+    get(ref(rtdb, `centers/${code}/Duty_State_Store`)).catch(() => null),
     get(ref(rtdb, `centers/${code}/staff`)).catch(() => null)
   ]);
 
@@ -92,29 +144,19 @@ export async function loadBillingDatesAndStaff({ username, fromDate, toDate } = 
     if (clean && !mp.has(clean.toLowerCase())) mp.set(clean.toLowerCase(), clean);
   };
 
-  const dutyRaw = dutySnap?.exists() ? dutySnap.val() || {} : {};
-  Object.entries(dutyRaw).forEach(([fk, node]) => {
-    if (!node || typeof node !== "object") return;
-    if (!userMatches(node.username ?? node.Username ?? "", tUser)) return;
-    const dStr = normDateISO(node.date ?? String(fk).split("_")[0]);
-    if (!dStr) return;
-    if (fStr && dStr < fStr) return;
-    if (tStr && dStr > tStr) return;
+  const recs = collectDutyRecordsFromSources([plansSnap, dutySnap, legacySnap], tUser);
+  recs.forEach((rec) => {
+    if (fStr && rec.date < fStr) return;
+    if (tStr && rec.date > tStr) return;
+    const cur = datesMap.get(rec.date) || { date: rec.date, isSunday: isSundayISO(rec.date), staffCount: 0 };
+    cur.staffCount += 1;
+    datesMap.set(rec.date, cur);
 
-    const assigns = node.assignments || {};
-    Object.entries(assigns).forEach(([staffName, item]) => {
-      const clean = String(staffName || "").trim();
-      if (!clean) return;
-      const cur = datesMap.get(dStr) || { date: dStr, isSunday: isSundayISO(dStr), staffCount: 0 };
-      cur.staffCount += 1;
-      datesMap.set(dStr, cur);
-
-      addUnique(allStaffMap, clean);
-      const eff = String(item?.role || "").toLowerCase();
-      const base = String(item?.baseDesig || "").toLowerCase();
-      if (eff.includes("centre supdt") || eff.includes("center superintendent") || base.includes("centre superintendent")) addUnique(csMap, clean);
-      if (eff.includes("clerk") || base.includes("clerk")) addUnique(clerkMap, clean);
-    });
+    addUnique(allStaffMap, rec.name);
+    const eff = rec.role.toLowerCase();
+    const base = rec.baseDesig.toLowerCase();
+    if (eff.includes("centre supdt") || eff.includes("center superintendent") || base.includes("centre superintendent")) addUnique(csMap, rec.name);
+    if (eff.includes("clerk") || base.includes("clerk")) addUnique(clerkMap, rec.name);
   });
 
   const staffRaw = staffSnap?.exists() ? Object.values(staffSnap.val() || {}) : [];
@@ -151,38 +193,21 @@ export async function generateAllCategoryBills(params) {
   const openingClerkName = String(params.openingClerkName || "__AUTO__").trim();
   const closingClerkName = String(params.closingClerkName || "__AUTO__").trim();
 
-  const dutySnap = await get(ref(rtdb, `centers/${code}/duty`)).catch(() => null);
-  const dutyRaw = dutySnap?.exists() ? dutySnap.val() || {} : {};
+  const [plansSnap, dutySnap, legacySnap] = await Promise.all([
+    get(ref(rtdb, `centers/${code}/dutyPlans`)).catch(() => null),
+    get(ref(rtdb, `centers/${code}/duty`)).catch(() => null),
+    get(ref(rtdb, `centers/${code}/Duty_State_Store`)).catch(() => null)
+  ]);
 
   const allDates = new Set();
   const strengthMap = {};
-  const records = [];
-
-  Object.entries(dutyRaw).forEach(([fk, node]) => {
-    if (!node || typeof node !== "object") return;
-    if (!userMatches(node.username ?? node.Username ?? "", tUser)) return;
-    const dStr = normDateISO(node.date ?? String(fk).split("_")[0]);
-    if (!dStr) return;
-    if (fromDate && dStr < fromDate) return;
-    if (toDate && dStr > toDate) return;
-    const sh = normShift(node.shift ?? String(fk).split("_").slice(1).join("_") ?? "Morning");
-    const sStr = Number(node.shiftStrength || 0);
-    allDates.add(dStr);
-    const dsKey = `${dStr}||${sh}`;
-    if (sStr > (strengthMap[dsKey] || 0)) strengthMap[dsKey] = sStr;
-
-    Object.entries(node.assignments || {}).forEach(([name, item]) => {
-      const clean = String(name || "").trim();
-      if (!clean) return;
-      records.push({
-        date: dStr,
-        shift: sh,
-        name: clean,
-        room: String(item?.room || "").trim(),
-        role: String(item?.role || "Assistant").trim(),
-        baseDesig: String(item?.baseDesig || item?.role || "Assistant").trim()
-      });
-    });
+  const records = collectDutyRecordsFromSources([plansSnap, dutySnap, legacySnap], tUser).filter((r) => {
+    if (fromDate && r.date < fromDate) return false;
+    if (toDate && r.date > toDate) return false;
+    allDates.add(r.date);
+    const dsKey = `${r.date}||${r.shift}`;
+    if ((r.strength || 0) > (strengthMap[dsKey] || 0)) strengthMap[dsKey] = r.strength || 0;
+    return true;
   });
 
   if (!records.length) {
