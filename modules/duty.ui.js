@@ -211,11 +211,13 @@ function parseDutyEntryValue(name, val) {
     : String(name ?? "").trim();
 
   if (typeof val === "object" && val !== null) {
+    const rawRole = String(val.role ?? val.EffectiveRole ?? val.Role ?? val.effectiveRole ?? "").trim();
+    const rawBase = String(val.baseDesig ?? val.BaseDesignation ?? val.designation ?? val.Designation ?? "").trim();
     return {
       displayName,
       room: String(val.room ?? val.RoomAssigned ?? val.Room ?? val.roomAssigned ?? "").trim(),
-      role: String(val.role ?? val.EffectiveRole ?? val.Role ?? val.effectiveRole ?? "").trim(),
-      baseDesig: String(val.baseDesig ?? val.BaseDesignation ?? val.designation ?? val.Designation ?? "").trim()
+      role: rawRole,
+      baseDesig: rawBase
     };
   }
   return { displayName, room: String(val || "").trim(), role: "", baseDesig: "" };
@@ -584,7 +586,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
                 <tr class="${active ? "memo-row-stray" : ""}">
                   <td style="text-align:center;"><input type="checkbox" class="duty-chk dt-act" data-i="${idx}" ${active ? "checked" : ""} ${isLocked ? "disabled" : ""} /></td>
                   <td style="text-align:left;"><b>${esc(s.name)}</b></td>
-                  <td>${esc(normRole(s.designation))}</td>
+                  <td>${esc(s.designation)}</td>
                   <td><select class="dt-role" data-i="${idx}" ${!active || isLocked ? "disabled" : ""}>${ROLES.map((r) => `<option value="${r}" ${eff === r ? "selected" : ""}>${r}</option>`).join("")}</select></td>
                   <td><select class="dt-room" data-i="${idx}" data-val="${esc(rm)}" ${!active || isLocked ? "disabled" : ""}>${roomOpts}</select></td>
                   <td>${showCand ? `<b>${cnt}</b>` : "-"}</td>
@@ -615,7 +617,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     staffMaster.forEach((s) => {
       const k = normName(s.name);
       if (!checkedMap[k]) return;
-      const r = normRole(roleMap[k] || defaultRole(s.designation, shiftStrength));
+      const r = roleMap[k] || defaultRole(s.designation, shiftStrength);
       if (isChiefOnly(r)) chief++; else if (isCentreOnly(r)) centre++; else if (isDsRole(r)) ds++;
       else if (isChiefClerk(r)) cc++; else if (isAssistantRole(r)) asstt++; else other++;
     });
@@ -760,11 +762,12 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
         if (hit) {
           nextChecked[k] = true;
           nextRoom[k] = hit.room || "";
-          nextRole[k] = normRole(hit.role || defaultRole(s.designation, shiftStrength));
+          const savedRole = String(hit.role || "").trim();
+          nextRole[k] = savedRole ? normRole(savedRole) : defaultRole(s.designation, shiftStrength);
         } else {
           nextChecked[k] = false;
           nextRoom[k] = "";
-          nextRole[k] = normRole(defaultRole(s.designation, shiftStrength));
+          nextRole[k] = defaultRole(s.designation, shiftStrength);
         }
       });
 
@@ -813,10 +816,11 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
       staffMaster.forEach((s) => {
         const k = normName(s.name);
         if (checkedMap[k]) {
+          const chosenRole = String(roleMap[k] || defaultRole(s.designation, shiftStrength)).trim();
           assignments[sanitizeDbKey(s.name)] = {
             name: s.name,
             room: roomMap[k] || "On Duty",
-            role: normRole(roleMap[k] || defaultRole(s.designation, shiftStrength)),
+            role: chosenRole,
             baseDesig: s.designation
           };
         }
