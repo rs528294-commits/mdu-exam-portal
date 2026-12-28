@@ -586,7 +586,6 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     ["#seatSaveBtn", "#seatClearDbBtn", "#spAddRoomBtn", "#spClearBtn", "#stSaveMasterRoomBtn", "#stSaveShiftRoomBtn", "#stResetOvBtn"]
       .forEach((sel) => { container.querySelector(sel).disabled = isLocked; });
     renderCodeOrderPanel();
-    renderPreview();
   }
 
   async function syncLocksForActiveFrame(seq) {
@@ -622,9 +621,9 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
 
       const saved = await loadSavedSeatingState(activeDate, activeShift, username, studentLookup);
       if (destroyed || seq !== loadSeq) return;
-      seatingRecords = saved.records || [];
+      seatingRecords = Array.isArray(saved.records) ? saved.records : [];
       roomCopiesMap = saved.roomCopiesMap || {};
-      planSource = saved.source || "None";
+      planSource = seatingRecords.length ? (saved.source || "seatingPlans") : "None";
 
       await syncLocksForActiveFrame(seq);
       rebuildPending(false);
@@ -755,6 +754,8 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
 
   container.querySelector("#seatLockBtn").addEventListener("click", async () => {
     const nextLocked = !isLocked;
+    isLocked = nextLocked;
+    applyLock();
     await saveFrameModuleLock(activeDate, activeShift, "seating", nextLocked, username);
 
     if (!nextLocked) {
