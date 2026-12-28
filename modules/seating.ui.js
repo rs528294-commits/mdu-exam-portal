@@ -55,6 +55,20 @@ function formatRoomTitle(rName) {
   return /^room\b/i.test(raw) ? raw : `Room No: ${raw}`;
 }
 
+function sanitizeDbKey(key) {
+  return String(key ?? "")
+    .trim()
+    .replace(/[.#$\[\]]/g, "_")
+    .replace(/\s+/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_|_$/g, "") || "room";
+}
+
+function getRoomCopies(map, rName, fallback = 2) {
+  if (!map || typeof map !== "object") return fallback;
+  return Number(map[rName] ?? map[sanitizeDbKey(rName)] ?? fallback) || fallback;
+}
+
 function seatPairKey(roll, code) {
   return `${String(roll ?? "").trim()}_${cleanCode(code)}`;
 }
@@ -540,7 +554,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     roomSingleHtmlMap = {};
     sortedRooms.forEach((rName) => {
       roomSingleHtmlMap[rName] = buildRoomSheetHtml(rName, byRoom[rName]);
-      if (!roomCopiesMap[rName]) roomCopiesMap[rName] = defCopies;
+      roomCopiesMap[rName] = getRoomCopies(roomCopiesMap, rName, defCopies);
     });
 
     const sheetsList = Object.values(roomSingleHtmlMap);
@@ -562,7 +576,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
       <span class="badge badge-base">
         ${esc(formatRoomTitle(rName))} (${byRoom[rName].length})
         <select class="sp-copy-sel" data-room="${esc(rName)}" style="padding:2px 4px;font-size:11px;margin-left:4px;">
-          ${[1, 2, 3, 4, 5].map((n) => `<option value="${n}" ${(roomCopiesMap[rName] || 2) === n ? "selected" : ""}>${n}x</option>`).join("")}
+          ${[1, 2, 3, 4, 5].map((n) => `<option value="${n}" ${getRoomCopies(roomCopiesMap, rName, defCopies) === n ? "selected" : ""}>${n}x</option>`).join("")}
         </select>
         <button type="button" class="ghost sp-rm-room" data-room="${esc(rName)}" style="margin-left:4px;">×</button>
       </span>
@@ -765,7 +779,8 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     try {
       const cleanCopies = {};
       Object.entries(roomCopiesMap || {}).forEach(([k, v]) => {
-        if (k) cleanCopies[k] = Number(v) || 1;
+        const sk = sanitizeDbKey(k);
+        if (sk) cleanCopies[sk] = Number(v) || 1;
       });
       const res = await saveSeatingPlanToRTDB({
         date: activeDate,
@@ -839,7 +854,7 @@ export function mountSeatingStudio(container, { username, frame, onCounts }) {
     const orient = container.querySelector("#spOrient").value;
     const sheets = [];
     Object.entries(roomSingleHtmlMap).forEach(([rName, html]) => {
-      const c = Number(roomCopiesMap[rName]) || 1;
+      const c = getRoomCopies(roomCopiesMap, rName, 1);
       for (let i = 0; i < c; i++) sheets.push(html);
     });
     if (!sheets.length) return setErr("Print ke liye pehle kam se kam 1 room add karein.");
