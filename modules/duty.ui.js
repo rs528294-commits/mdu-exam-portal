@@ -152,7 +152,7 @@ function parseStaffListFromRaw(raw, targetUser) {
     if (seen.has(key)) return;
     seen.add(key);
 
-    const designation = String(s.designation ?? s.Designation ?? s.role ?? s.Role ?? "Assistant").trim();
+    const designation = normRole(String(s.designation ?? s.Designation ?? s.role ?? s.Role ?? "Assistant").trim());
     out.push({ name, designation });
   });
 
@@ -694,7 +694,7 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     staffMaster.forEach((s) => {
       const k = normName(s.name);
       if (!checkedMap[k]) return;
-      const r = roleMap[k] || defaultRole(s.designation, shiftStrength);
+      const r = normRole(roleMap[k] || defaultRole(s.designation, shiftStrength));
       if (isChiefOnly(r)) chief++; else if (isCentreOnly(r)) centre++; else if (isDsRole(r)) ds++;
       else if (isChiefClerk(r)) cc++; else if (isAssistantRole(r)) asstt++; else other++;
     });
@@ -718,7 +718,8 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
   }
 
   async function loadSavedDutyForFrame(code, dateStr, shiftStr) {
-    const fk = makeFrameKey(dateStr, shiftStr).toLowerCase();
+    const targetDate = normDateISO(dateStr);
+    const fkLower = makeFrameKey(targetDate, shiftStr).toLowerCase();
     const paths = [
       `centers/${code}/dutyPlans`,
       `centers/${code}/Duty_State_Store`,
@@ -730,22 +731,34 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     ];
     const snaps = await Promise.all(paths.map((p) => get(ref(rtdb, p)).catch(() => null)));
 
-    let combined = {};
+    const combined = {};
     let foundAny = false;
 
     const mergeRes = (res) => {
       if (res.foundRecord) foundAny = true;
-      Object.assign(combined, res.dutyMap);
+      Object.entries(res.dutyMap || {}).forEach(([k, v]) => {
+        if (!combined[k]) combined[k] = v;
+      });
     };
 
     snaps.forEach((snap) => {
       if (!snap?.exists()) return;
       const val = snap.val();
-      if (val && typeof val === "object" && !Array.isArray(val)) {
-        const matched = Object.entries(val).find(([k]) => String(k).trim().toLowerCase() === fk)?.[1];
-        if (matched) mergeRes(parseDutyFromNode(matched, dateStr, shiftStr));
+      if (!val || typeof val !== "object") return;
+
+      if (Array.isArray(val)) {
+        mergeRes(parseDutyFromNode(val, targetDate, shiftStr));
+        return;
       }
-      if (!Object.keys(combined).length) mergeRes(parseDutyFromNode(val, dateStr, shiftStr));
+
+      const matchedEntries = Object.entries(val).filter(([k]) => {
+        const kl = String(k).trim().toLowerCase().replace(/-/g, "_");
+        const t = fkLower.replace(/-/g, "_");
+        return kl === t || kl.startsWith(t + "_");
+      });
+
+      matchedEntries.forEach(([, node]) => mergeRes(parseDutyFromNode(node, targetDate, shiftStr)));
+      if (!matchedEntries.length) mergeRes(parseDutyFromNode(val, targetDate, shiftStr));
     });
 
     return { dutyMap: combined, foundRecord: foundAny };
