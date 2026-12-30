@@ -295,6 +295,12 @@ export function mountBookRegisterModule(container, ctx = {}) {
       .abr-sheet th { background:#f1f5f9; }
       .abr-kpi { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:8px; margin-bottom:10px; }
       .abr-kpi div { background:#fff; border:1px solid #cbd5e1; border-radius:6px; padding:8px 10px; font-size:12.5px; font-weight:700; }
+      .ec-note { font-size:11px; line-height:1.4; text-align:left; margin:6px 0; }
+      .ec-inst { font-size:10.5px; line-height:1.35; text-align:left; margin:8px 0 0 0; }
+      .ec-inst ol { margin:4px 0 0 18px; padding:0; }
+      .ec-inst li { margin-bottom:2px; }
+      .ec-signs { display:flex; justify-content:space-between; margin-top:26px; font-size:11.5px; font-weight:700; text-align:center; }
+      @media print { .no-export, th.no-export, td.no-export { display:none !important; } }
     </style>
 
     <div class="abr-wrap">
@@ -517,7 +523,7 @@ export function mountBookRegisterModule(container, ctx = {}) {
               <td><b>${tot}</b></td><td>${esc(row["Centre No"] ?? "")}</td><td>${iss}</td>
               <td style="text-align:left;">${esc(row["Issued Serial Nos"] ?? "")}</td>
               <td>${dmg}</td><td><b>${bal}</b></td>
-              <td>
+              <td class="no-export">
                 <button type="button" class="ghost" data-chf-edit="${esc(key)}">Edit</button>
                 <button type="button" class="ghost" data-chf-del="${esc(key)}">Del</button>
               </td>
@@ -534,7 +540,7 @@ export function mountBookRegisterModule(container, ctx = {}) {
         <thead>
           <tr>
             <th>Date/Entry</th><th>Open(A)</th><th>Rec(B)</th><th>Ref</th><th>Total</th>
-            <th>Centre</th><th>Issued</th><th>Serials</th><th>Dmg</th><th>Closing</th><th>Action</th>
+            <th>Centre</th><th>Issued</th><th>Serials</th><th>Dmg</th><th>Closing</th><th class="no-export">Action</th>
           </tr>
         </thead>
         <tbody>${rowsHtml}</tbody>
@@ -566,7 +572,7 @@ export function mountBookRegisterModule(container, ctx = {}) {
               <td style="text-align:left;">${esc(row["Sr No Range"] ?? "")}</td>
               <td>${esc(row["Damaged Qty & Serials"] ?? "0")}</td>
               <td><b>${balS}</b></td><td>${esc(row["Returned Qty & Serials"] ?? "")}</td>
-              <td>
+              <td class="no-export">
                 <button type="button" class="ghost" data-ctr-edit="${esc(key)}">Edit</button>
                 <button type="button" class="ghost" data-ctr-del="${esc(key)}">Del</button>
               </td>
@@ -588,7 +594,7 @@ export function mountBookRegisterModule(container, ctx = {}) {
         <thead>
           <tr>
             <th>Date/Session</th><th>Open</th><th>Rec.</th><th>Ref</th><th>Total</th>
-            <th>App.</th><th>Cons.</th><th>Range</th><th>Dmg</th><th>Closing</th><th>Ret.</th><th>Action</th>
+            <th>App.</th><th>Cons.</th><th>Range</th><th>Dmg</th><th>Closing</th><th>Ret.</th><th class="no-export">Action</th>
           </tr>
         </thead>
         <tbody>${rowsHtml}</tbody>
@@ -645,7 +651,7 @@ export function mountBookRegisterModule(container, ctx = {}) {
               <td>0 / 0</td>
               <td>${esc(row["Chief Folio_Entry"] ?? "")}</td>
               <td style="text-align:left;">${esc(row["Returned Qty & Serials"] ?? "")}</td>
-              <td>
+              <td class="no-export">
                 <button type="button" class="ghost" data-ctr-edit="${esc(key)}">Edit</button>
                 <button type="button" class="ghost" data-ctr-del="${esc(key)}">Del</button>
               </td>
@@ -657,12 +663,13 @@ export function mountBookRegisterModule(container, ctx = {}) {
     const dailyTotalHtml = dailyEntries.length
       ? `
         <tr style="font-weight:700;background:#f1f5f9;">
-          <td colspan="2">Total C/O</td>
+          <td colspan="2">Grand Total ..........</td>
           <td>${sumApp}</td>
           <td>${sum36} / ${runBal36}</td>
           <td>0 / 0</td>
           <td>0 / 0</td>
-          <td colspan="3"></td>
+          <td colspan="2"></td>
+          <td class="no-export"></td>
         </tr>
       `
       : "";
@@ -672,7 +679,7 @@ export function mountBookRegisterModule(container, ctx = {}) {
         <td>${esc(row.Session || "")}</td>
         <td>${Number(row.Stock_36 || 0)}</td><td>${Number(row.Cons_36 || 0)}</td><td><b>${Number(row.Bal_36 || 0)}</b></td>
         <td style="text-align:left;">${esc(row.Remarks || "")}</td>
-        <td>
+        <td class="no-export">
           <button type="button" class="ghost" data-ec-edit="${esc(key)}">Edit</button>
           <button type="button" class="ghost" data-ec-del="${esc(key)}">Del</button>
         </td>
@@ -686,52 +693,99 @@ export function mountBookRegisterModule(container, ctx = {}) {
     el.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:baseline;font-weight:700;margin-bottom:4px;">
         <span>Ec-2(m)</span>
-        <span>MAHARSHI DAYANAND UNIVERSITY</span>
+        <span style="font-size:15px;">MAHARSHI DAYANAND UNIVERSITY</span>
         <span>Session: ${esc(session)}</span>
       </div>
-      <div style="text-align:center;font-weight:700;margin-bottom:4px;">
-        STATEMENT showing disposal of blank answer-books at Examination Centre No. <u>${esc(centreCode)}</u>
+      <div class="ec-note">
+        <b>Note:</b> One copy each of this performa duly filled in should be sent to the Supdt-in-chief and Deputy/Asstt. Registrar (Conduct) after the termination of the examination and one copy be sent to the C.A.O. along with the bill. The fourth copy should be retained by the Superintendent for his record.
       </div>
-      <div style="display:flex;justify-content:space-between;margin-bottom:8px;font-size:12px;">
-        <span>Station: <u>${esc(station)}</u></span>
-        <span>Building: <u>${esc(building)}</u></span>
+      <div style="text-align:center;font-weight:700;margin:6px 0 4px 0;font-size:13px;">
+        STATEMENT showing disposal of blank answer-books at Examination Centre No. <u>&nbsp;${esc(centreCode)}&nbsp;</u>
+      </div>
+      <div style="display:flex;justify-content:space-between;margin-bottom:6px;font-size:12px;">
+        <span><b>Station</b> <u>&nbsp;${esc(station)}&nbsp;</u></span>
+        <span><b>Building</b> <u>&nbsp;${esc(building)}&nbsp;</u></span>
       </div>
 
-      <table>
+      <div class="ec-inst">
+        <div style="text-align:center;font-weight:700;text-decoration:underline;margin-bottom:2px;">SPECIAL INSTRUCTION TO THE SUPERINTENDENT</div>
+        <ol>
+          <li>Blank Answer-books and Continuation-Sheets are meant for use by the examiners and not for any other purpose.</li>
+          <li>The stocks taken from the institution must be considered as part of opening balances and entered in the "balance" column provided in the statement below after actual counting.</li>
+          <li>Before handing over charge of the surplus stock to the Head of the institution after the termination of the examination it is essential to see that figures of opening balance should tally with total consumption plus balance in hand of each kind of stock.</li>
+          <li>The damaged and spoiled stock should be sent to this office in the packet meant for office Deputy/Asstt. Registrar (Conduct) under all circumstances. The detail of such stock should be shown separately on the back of this form. Such stock should not be included in the consumption.</li>
+          <li>Answer-books/Continuation-sheets for Practical Examination should in no case be issued by the Superintendent. The Practical Examiner will get his/her requirements direct from the Head of the Institution concerned.</li>
+          <li>Entries made in all columns of this statement must be TOTALLED carefully. In case of discrepancy in this performa the payment of the Superintendent will be withheld.</li>
+          <li>Blank answer-books in no case be unstitched and used as Continuation-sheets. In case the Superintendent runs short of continuation-sheets he/she must collect his/her requirements from the Head of the Institution nearby centre or any other local institution.</li>
+          <li>The number of answer-books category-wise, either collected or transferred from/to the other institution must specifically mentioned in this proforma giving the name of such institution/s.</li>
+        </ol>
+      </div>
+
+      <table style="margin-top:10px;">
         <thead>
           <tr>
             <th rowspan="2">Date</th>
             <th rowspan="2">Session</th>
-            <th rowspan="2">Appeared</th>
+            <th rowspan="2">No. of candidates actually appeared</th>
             <th colspan="3">DAILY ACCOUNT</th>
-            <th rowspan="2">Transfer Ref</th>
+            <th rowspan="2">Name of the institution from/to which collected &amp; transferred</th>
             <th rowspan="2">Remarks</th>
-            <th rowspan="2">Action</th>
+            <th rowspan="2" class="no-export">Action</th>
           </tr>
           <tr>
-            <th>36p</th>
-            <th>40p</th>
-            <th>Supp</th>
+            <th>Secrecy Answer-books (36 pages)<br/>Consumption/Balance</th>
+            <th>Secrecy Answer-books (40 pages)<br/>Consumption/Balance</th>
+            <th>Supplementary Answer-books<br/>Consumption/Balance</th>
           </tr>
         </thead>
         <tbody>${dailyRowsHtml}${dailyTotalHtml}</tbody>
       </table>
 
-      <table style="margin-top:12px;">
-        <thead><tr><th style="text-align:left;">Particulars</th><th>36 Pages</th><th>40 Pages</th><th>Supplementary</th><th>Remarks</th></tr></thead>
+      <div style="font-size:11px;margin-top:10px;line-height:1.45;text-align:left;">
+        <div>The above balance of stock have been re-deposited with the Principal of the College <u>&nbsp;${esc(building)}&nbsp;</u>.</div>
+        <div>Certified that the opening balance and subsequent supply shown above is correct and that the charge of the above noted balance has been received by me.</div>
+      </div>
+
+      <div class="ec-signs">
+        <div>Superintendent<br/>Exam. Centre No. ${esc(centreCode)}</div>
+        <div>Principal<br/>${esc(building)}</div>
+        <div>Seal of the institution</div>
+      </div>
+
+      <div class="ec-note" style="margin-top:12px;">
+        <b>IMPORTANT:-</b> The Superintendent is requested to make entries of total consumption in the Account Register of Blank Answer-books maintained at the institution strike out the balances of each kind in the same register and intimate to this office the total stocks of all kinds lying at the institution according to the entries made in the Register, in the statement given below.<br/>
+        Where at any place there is more than one centre in the same building the statement noted below should be left blank. This does not, however, absolve them of the responsibility in making individual entries in the Account Register, and sending the consumption report on the above prescribed form in each case as required under rules.
+      </div>
+
+      <table style="margin-top:8px;">
+        <thead>
+          <tr>
+            <th style="text-align:left;">Particulars</th>
+            <th>Non-Secrecy Answer books (36 pages)</th>
+            <th>Secrecy Answer books (40 pages)</th>
+            <th>Supplementary Answer-books or Continuation Sheets</th>
+            <th>Remarks</th>
+          </tr>
+        </thead>
         <tbody>
-          <tr><td style="text-align:left;">1. Opening stock</td><td>${s36}</td><td>${s40}</td><td>${sSup}</td><td rowspan="7">${esc(r.Remarks || "")}</td></tr>
-          <tr><td style="text-align:left;">2. Received</td><td>${r36}</td><td>${r40}</td><td>${rSup}</td></tr>
-          <tr><td style="text-align:left;"><b>3. Total</b></td><td><b>${s36 + r36}</b></td><td><b>${s40 + r40}</b></td><td><b>${sSup + rSup}</b></td></tr>
-          <tr><td style="text-align:left;">4. Consumed</td><td>${c36}</td><td>${c40}</td><td>${cSup}</td></tr>
-          <tr><td style="text-align:left;">5. Transferred</td><td>${t36}</td><td>0</td><td>0</td></tr>
-          <tr><td style="text-align:left;">6. Damaged/Spoiled</td><td>${d36}</td><td>0</td><td>0</td></tr>
+          <tr><td style="text-align:left;">1. Total stock lying the institution before the commencement of the Examination.</td><td>${s36}</td><td>${s40}</td><td>${sSup}</td><td rowspan="7">${esc(r.Remarks || "")}</td></tr>
+          <tr><td style="text-align:left;">2. Stock received, if any, during the course of the Examination by transfer from........... College.</td><td>${r36}</td><td>${r40}</td><td>${rSup}</td></tr>
+          <tr><td style="text-align:left;"><b>3. Total...............................</b></td><td><b>${s36 + r36}</b></td><td><b>${s40 + r40}</b></td><td><b>${sSup + rSup}</b></td></tr>
+          <tr><td style="text-align:left;">4. Consumed at the above Examination.</td><td>${c36}</td><td>${c40}</td><td>${cSup}</td></tr>
+          <tr><td style="text-align:left;">5. Transferred during the course of Examination if any, to ....... College.</td><td>${t36}</td><td>0</td><td>0</td></tr>
+          <tr><td style="text-align:left;">6. Damaged and spoiled stocks sent to the University Office.</td><td>${d36}</td><td>0</td><td>0</td></tr>
           <tr><td style="text-align:left;"><b>7. BALANCE</b></td><td><b>${b36}</b></td><td><b>${b40}</b></td><td><b>${bSup}</b></td></tr>
         </tbody>
       </table>
 
-      <table style="margin-top:10px;">
-        <thead><tr><th>Session</th><th>36p Open</th><th>36p Cons</th><th>36p Bal</th><th>Remarks</th><th>Action</th></tr></thead>
+      <div class="ec-signs" style="margin-top:24px;">
+        <div>Asstt. Supdt. (Clerk)<br/>Exam. Centre ${esc(centreCode)}</div>
+        <div>Superintendent<br/>Exam. Centre ${esc(centreCode)}</div>
+        <div>Principal<br/>${esc(building)}</div>
+      </div>
+
+      <table class="no-export" style="margin-top:12px;">
+        <thead><tr><th>Session</th><th>36p Open</th><th>36p Cons</th><th>36p Bal</th><th>Remarks</th><th class="no-export">Action</th></tr></thead>
         <tbody>${listRows}</tbody>
       </table>
     `;
@@ -934,23 +988,84 @@ export function mountBookRegisterModule(container, ctx = {}) {
       body{font-family:"Times New Roman",serif;color:#000;}
       table{width:100%;border-collapse:collapse;font-size:11px;text-align:center;}
       th,td{border:1px solid #000;padding:4px 5px;}
-      button{display:none;}
+      button, .no-export, th.no-export, td.no-export { display: none !important; }
     </style></head><body>${innerHtml}<script>setTimeout(()=>window.print(),300)<\/script></body></html>`);
     w.document.close();
   }
 
   function exportExcel() {
     if (typeof window.XLSX === "undefined") return setErr("XLSX library load nahi hui.");
-    const wb = window.XLSX.utils.book_new();
+    const XLSX = window.XLSX;
+    const wb = XLSX.utils.book_new();
+
     const memoAoa = [["Date", "Shift", "Appeared (P)", "Absent (A)", "UMC", "Extra Sheets", "Consumed", "Extra Rolls"]];
     cache.memoShifts.forEach((s) => memoAoa.push([s.date, s.shift, s.appeared, s.absent, s.umc, s.extra, s.consumed, s.extraRolls.join(", ")]));
-    window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(memoAoa), "Memo_Shift_Totals");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(memoAoa), "Memo_Shift_Totals");
 
     const ctrAoa = [["Date_Session_Entry", "Opening", "Received", "Appeared", "Consumed", "Closing"]];
     cache.centre.forEach(({ row }) => ctrAoa.push([row.Date_Session_Entry || "", row["Opening Stock"] || 0, row.Received || 0, row.Appeared || 0, row.Consumed || 0, row["Closing Balance"] || 0]));
-    window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(ctrAoa), "Centre_Register");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(ctrAoa), "Centre_Register");
 
-    window.XLSX.writeFile(wb, `Answer_Book_Register_${centreCode}.xlsx`);
+    // Official Ec-2(m) sheet without Action column
+    const latestEntry = cache.ec2m[cache.ec2m.length - 1];
+    const r = latestEntry?.row || {};
+    const station = r.Station || container.querySelector("#ecStation")?.value || "Sampla (Rohtak)";
+    const building = r.Building || container.querySelector("#ecBuilding")?.value || collegeTitle;
+    const session = r.Session || container.querySelector("#ecSession")?.value || "Dec 2026";
+    const s36 = Number(r.Stock_36 || 0), r36 = Number(r.Rec_36 || 0), c36 = Number(r.Cons_36 || 0), t36 = Number(r.Trans_36 || 0), d36 = Number(r.Dmg_36 || 0);
+    const b36 = (s36 + r36) - c36 - t36 - d36;
+    const s40 = Number(r.Stock_40 || 0), r40 = Number(r.Rec_40 || 0), c40 = Number(r.Cons_40 || 0), b40 = (s40 + r40) - c40;
+    const sSup = Number(r.Stock_Sup || 0), rSup = Number(r.Rec_Sup || 0), cSup = Number(r.Cons_Sup || 0), bSup = (sSup + rSup) - cSup;
+
+    const ecAoa = [
+      ["Ec-2(m)", "MAHARSHI DAYANAND UNIVERSITY", "", "", "", "", "", `Session: ${session}`],
+      ["Note: One copy each of this performa duly filled in should be sent to the Supdt-in-chief and Deputy/Asstt. Registrar (Conduct) after the termination of the examination and one copy be sent to the C.A.O. along with the bill. The fourth copy should be retained by the Superintendent for his record."],
+      [`STATEMENT showing disposal of blank answer-books at Examination Centre No. ${centreCode}`],
+      [`Station: ${station}`, "", "", "", `Building: ${building}`],
+      ["Date", "Session", "No. of candidates actually appeared", "Secrecy Answer-books (36 pages) Consumption/Balance", "Secrecy Answer-books (40 pages) Consumption/Balance", "Supplementary Answer-books Consumption/Balance", "Name of the institution from/to which collected & transferred", "Remarks"]
+    ];
+
+    const dailyEntries = cache.centre
+      .map(({ row }) => {
+        const label = String(row["Date_Session_Entry"] ?? row.entryLabel ?? "");
+        const parts = label.split("/");
+        const date = normDateISO(parts[0] || row.date || "");
+        const shift = normShift(parts[1] || row.shift || "Morning");
+        return { row, date, shift };
+      })
+      .filter((x) => x.date)
+      .sort((a, b) => a.date !== b.date ? a.date.localeCompare(b.date) : shiftRank(a.shift) - shiftRank(b.shift));
+
+    let runBal36 = s36 || (cache.centre.length ? (Number(cache.centre[0].row["Opening Stock"] ?? 0) || 0) : 0);
+    let sumApp = 0, sum36 = 0;
+    dailyEntries.forEach(({ row, date, shift }) => {
+      const recS = Number(row["Received"] ?? row.received ?? 0) || 0;
+      const appS = Number(row["Appeared"] ?? row.appeared ?? 0) || 0;
+      const consS = Number(row["Consumed"] ?? row.consumed ?? 0) || 0;
+      const dmgS = parseNumericFromText(row["Damaged Qty & Serials"] ?? row.damagedQty ?? 0);
+      const retS = parseNumericFromText(row["Returned Qty & Serials"] ?? row.returnedQty ?? 0);
+      runBal36 = (runBal36 + recS) - consS - dmgS - retS;
+      sumApp += appS;
+      sum36 += consS;
+      ecAoa.push([date, shift, appS, `${consS} / ${runBal36}`, "0 / 0", "0 / 0", row["Chief Folio_Entry"] ?? "", row["Returned Qty & Serials"] ?? ""]);
+    });
+
+    ecAoa.push(["Grand Total ..........", "", sumApp, `${sum36} / ${runBal36}`, "0 / 0", "0 / 0", "", ""]);
+    ecAoa.push([]);
+    ecAoa.push(["Particulars", "Non-Secrecy Answer books (36 pages)", "Secrecy Answer books (40 pages)", "Supplementary Answer-books or Continuation Sheets", "Remarks"]);
+    ecAoa.push(["1. Total stock lying the institution before the commencement of the Examination.", s36, s40, sSup, r.Remarks || ""]);
+    ecAoa.push(["2. Stock received, if any, during the course of the Examination by transfer from........... College.", r36, r40, rSup, ""]);
+    ecAoa.push(["3. Total...............................", s36 + r36, s40 + r40, sSup + rSup, ""]);
+    ecAoa.push(["4. Consumed at the above Examination.", c36, c40, cSup, ""]);
+    ecAoa.push(["5. Transferred during the course of Examination if any, to ....... College.", t36, 0, 0, ""]);
+    ecAoa.push(["6. Damaged and spoiled stocks sent to the University Office.", d36, 0, 0, ""]);
+    ecAoa.push(["7. BALANCE", b36, b40, bSup, ""]);
+
+    const wsEc = XLSX.utils.aoa_to_sheet(ecAoa);
+    wsEc["!cols"] = [{ wch: 14 }, { wch: 10 }, { wch: 18 }, { wch: 24 }, { wch: 24 }, { wch: 24 }, { wch: 26 }, { wch: 22 }];
+    XLSX.utils.book_append_sheet(wb, wsEc, "Ec-2(m)");
+
+    XLSX.writeFile(wb, `Answer_Book_Register_${centreCode}.xlsx`);
   }
 
   container.querySelectorAll("[data-abr-tab]").forEach((btn) => btn.addEventListener("click", () => setActiveTab(btn.dataset.abrTab)));
