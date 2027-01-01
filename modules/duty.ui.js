@@ -394,76 +394,16 @@ export function mountDutyBoard(container, { username, frame, onCounts }) {
     return normRole(desig);
   }
 
-  function extractSeatingArrayFromRaw(raw) {
-  if (!raw) return [];
-  const out = [];
-  const pushSeat = (seat, fallbackRoom = "") => {
-    if (!seat || typeof seat !== "object") return;
-    const room = String(seat.room ?? seat.roomName ?? seat.Room ?? seat.roomNo ?? fallbackRoom ?? "").trim();
-    const roll = String(seat.roll ?? seat.RollNumber ?? seat.rollNo ?? seat.Roll ?? "").trim();
-    const code = String(seat.code ?? seat.PaperCode ?? seat.paperCode ?? seat.qpid ?? "").trim();
-    if (room || roll) out.push({ ...seat, room, roll, code });
-  };
-  const walk = (node, fallbackRoom = "") => {
-    if (!node) return;
-    if (Array.isArray(node)) {
-      node.forEach((item) => walk(item, fallbackRoom));
-      return;
-    }
-    if (typeof node !== "object") return;
-    if (Array.isArray(node.records)) walk(node.records, fallbackRoom);
-    if (Array.isArray(node.seats)) walk(node.seats, fallbackRoom);
-    if (node.rooms && typeof node.rooms === "object") {
-      Object.entries(node.rooms).forEach(([rk, rv]) => walk(rv, rk));
-    }
-    if (node.roll !== undefined || node.RollNumber !== undefined || node.rollNo !== undefined || node.seat !== undefined) {
-      pushSeat(node, fallbackRoom);
-      return;
-    }
-    Object.entries(node).forEach(([k, v]) => {
-      if (["date", "shift", "username", "updatedAt", "locked", "meta"].includes(k)) return;
-      walk(v, fallbackRoom || k);
-    });
-  };
-  walk(raw, "");
-  return out;
-}
-
-async function loadFallbackSeatingRecords(code, dateStr, shiftStr) {
-  const targetDate = normDateISO(dateStr);
-  const paths = [
-    `centers/${code}/seatings`,
-    `centers/${code}/seatingPlans`,
-    `centers/${code}/seating`,
-    `centers/${code}/seatingState`
-  ];
-  const snaps = await Promise.all(paths.map((p) => get(ref(rtdb, p)).catch(() => null)));
-  const collected = [];
-  snaps.forEach((snap) => {
-    if (!snap?.exists()) return;
-    const val = snap.val();
-    if (!val || typeof val !== "object") return;
-    const matched = Object.entries(val).filter(([k]) => frameKeyMatchesTarget(k, targetDate, shiftStr));
-    if (matched.length) {
-      matched.forEach(([, node]) => collected.push(...extractSeatingArrayFromRaw(node)));
-    } else {
-      collected.push(...extractSeatingArrayFromRaw(val));
-    }
-  });
-  return collected;
-}
-
-function roomSeatCount(roomName) {
+  function roomSeatCount(roomName) {
     if (!roomName || !seatingRecords.length) return 0;
     const tKey = normRoomKey(roomName);
     if (!tKey) return 0;
     const seen = new Set();
     seatingRecords.forEach((r) => {
-      const rRoom = r?.room ?? r?.roomName ?? r?.Room ?? r?.roomNo ?? "";
-      if (normRoomKey(rRoom) === tKey) {
-        const roll = String(r.roll ?? r.RollNumber ?? r.rollNo ?? "").trim();
-        const codeVal = String(r.code ?? r.PaperCode ?? r.paperCode ?? "").trim();
-        seen.add(roll ? `${roll}_${codeVal}` : `${rRoom}_${seen.size}`);
+      if (normRoomKey(r.room) === tKey) {
+        const roll = String(r.roll ?? r.RollNumber ?? "").trim();
+        const codeVal = String(r.code ?? r.PaperCode ?? "").trim();
+        seen.add(`${roll}_${codeVal}`);
       }
     });
     return seen.size;
@@ -796,12 +736,7 @@ function roomSeatCount(roomName) {
       const lookup = { byRollCode: dayData.byRollCode, byCode: dayData.byCode };
       const savedSeating = await loadSavedSeatingState(targetDate, targetShift, username, lookup).catch(() => null);
       if (destroyed || seq !== loadSeq) return;
-      let nextSeating = Array.isArray(savedSeating?.records) ? savedSeating.records : [];
-      if (!nextSeating.length) {
-        nextSeating = await loadFallbackSeatingRecords(code, targetDate, targetShift);
-        if (destroyed || seq !== loadSeq) return;
-      }
-      seatingRecords = nextSeating;
+      seatingRecords = Array.isArray(savedSeating?.records) ? savedSeating.records : [];
 
       const savedDuty = savedBundle.dutyMap || {};
       const looseDuty = new Map();
@@ -861,20 +796,11 @@ function roomSeatCount(roomName) {
     const dayData = await loadExamDayStudents(activeDate, activeShift, username);
     if (destroyed || seq !== loadSeq) return;
     const lookup = { byRollCode: dayData.byRollCode, byCode: dayData.byCode };
-    try {
-      const savedSeating = await loadSavedSeatingState(activeDate, activeShift, username, lookup).catch(() => null);
-      if (destroyed || seq !== loadSeq) return;
-      let nextSeating = Array.isArray(savedSeating?.records) ? savedSeating.records : [];
-      if (!nextSeating.length) {
-        nextSeating = await loadFallbackSeatingRecords(code, activeDate, activeShift);
-        if (destroyed || seq !== loadSeq) return;
-      }
-      seatingRecords = nextSeating;
-      renderAll();
-      setOk(`Room strength synced (${seatingRecords.length} seats).`);
-    } catch (e) {
-      setErr(e?.message || "Room strength sync failed.");
-    }
+    const savedSeating = await loadSavedSeatingState(activeDate, activeShift, username, lookup).catch(() => null);
+    if (destroyed || seq !== loadSeq) return;
+    seatingRecords = Array.isArray(savedSeating?.records) ? savedSeating.records : [];
+    renderAll();
+    setOk(`Room strength synced (${seatingRecords.length} seats).`);
   });
 
   container.querySelector("#dutySaveBtn").addEventListener("click", async () => {
