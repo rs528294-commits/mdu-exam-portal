@@ -54,12 +54,13 @@ function extractMemoLock(raw, dateStr, shiftStr) {
   const targetDate = normDateISO(dateStr);
   const targetShift = normShift(shiftStr).toLowerCase();
   const fk = `${targetDate}_${targetShift}`;
-
   const fkAlt = `${targetDate}_${targetShift === "evening" ? "e" : "m"}`;
+
   const entry = Object.entries(raw).find(([k]) => {
     const kl = String(k).trim().toLowerCase();
     return kl === fk || kl === fkAlt;
   })?.[1];
+
   let frameLocked = null;
   if (entry && typeof entry === "object") {
     const memoNode = entry.memo ?? entry.Memo ?? entry.MEMO;
@@ -70,6 +71,8 @@ function extractMemoLock(raw, dateStr, shiftStr) {
     }
   }
 
+  if (frameLocked !== null) return Boolean(frameLocked);
+
   const legacyLocked = Object.values(raw).some((item) => {
     if (!item || typeof item !== "object") return false;
     const mod = String(item.ModuleKey ?? item.moduleKey ?? "").trim().toLowerCase();
@@ -79,7 +82,7 @@ function extractMemoLock(raw, dateStr, shiftStr) {
     return mod === "memo" && dt === targetDate && sh === targetShift && (flag === true || isTruthy(flag));
   });
 
-  return Boolean(frameLocked === true || legacyLocked);
+  return Boolean(legacyLocked);
 }
 
 function collectFlatMemoRowsForFrame(rawMemos, targetDate, targetShift) {
@@ -884,6 +887,26 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
         updatedBy: userKey,
         updatedAt: new Date().toISOString()
       });
+      // Also clear any legacy flat locks entries matching this frame & module
+      try {
+        const snap = await get(ref(rtdb, `centers/${code}/locks`));
+        if (snap?.exists()) {
+          const val = snap.val() || {};
+          const targetDate = normDateISO(activeDate);
+          const targetShift = normShift(activeShift).toLowerCase();
+          const delPromises = [];
+          Object.entries(val).forEach(([k, item]) => {
+            if (!item || typeof item !== "object") return;
+            const mod = String(item.ModuleKey ?? item.moduleKey ?? "").trim().toLowerCase();
+            const dt = normDateISO(item.Date ?? item.date ?? "");
+            const sh = String(item.Shift ?? item.shift ?? "").trim().toLowerCase();
+            if (mod === "memo" && dt === targetDate && sh === targetShift) {
+              delPromises.push(remove(ref(rtdb, `centers/${code}/locks/${k}`)));
+            }
+          });
+          if (delPromises.length) await Promise.all(delPromises);
+        }
+      } catch (_) {}
       isLocked = nextLocked;
       applyLockUI();
       await syncLocks();
