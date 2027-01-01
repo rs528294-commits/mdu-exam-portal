@@ -148,7 +148,8 @@ async function syncAnswerSheetLog(centreCode, date, shift, username, memoStatesB
   const extraRolls = [];
 
   Object.values(memoStatesByCode || {}).forEach((payload) => {
-    const students = payload?.students || {};
+    if (!payload || typeof payload !== "object") return;
+    const students = payload?.students && typeof payload.students === "object" ? payload.students : {};
     Object.entries(students).forEach(([roll, st]) => {
       const cleanRoll = String(roll || "").trim();
       if (!cleanRoll) return;
