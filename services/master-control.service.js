@@ -282,7 +282,12 @@ export async function saveFrameModuleLock(dateStr, shiftStr, moduleKey, isLocked
   const fk = makeFrameKey(dateStr, shiftStr);
   const mod = String(moduleKey || "").trim().toLowerCase();
   const user = String(username || getMyUsername() || "Pawan").trim();
-  await set(ref(rtdb, `centers/${code}/locks/${fk}/${mod}`), Boolean(isLocked));
+  const lockedVal = Boolean(isLocked);
+  await set(ref(rtdb, `centers/${code}/locks/${fk}/${mod}`), {
+    locked: lockedVal,
+    updatedBy: user,
+    updatedAt: new Date().toISOString()
+  });
   await set(ref(rtdb, `centers/${code}/locks/${fk}/date`), normDateISO(dateStr));
   await set(ref(rtdb, `centers/${code}/locks/${fk}/shift`), normShift(shiftStr));
   await set(ref(rtdb, `centers/${code}/locks/${fk}/username`), user);
