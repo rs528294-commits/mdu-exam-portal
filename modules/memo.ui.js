@@ -55,13 +55,18 @@ function extractMemoLock(raw, dateStr, shiftStr) {
   const targetShift = normShift(shiftStr).toLowerCase();
   const fk = `${targetDate}_${targetShift}`;
 
-  const entry = Object.entries(raw).find(([k]) => String(k).trim().toLowerCase() === fk)?.[1];
+  const fkAlt = `${targetDate}_${targetShift === "evening" ? "e" : "m"}`;
+  const entry = Object.entries(raw).find(([k]) => {
+    const kl = String(k).trim().toLowerCase();
+    return kl === fk || kl === fkAlt;
+  })?.[1];
   let frameLocked = null;
   if (entry && typeof entry === "object") {
-    if (entry.memo && typeof entry.memo === "object") {
-      frameLocked = entry.memo.locked === true || isTruthy(entry.memo.locked);
-    } else if (entry.memo !== undefined) {
-      frameLocked = entry.memo === true || isTruthy(entry.memo);
+    const memoNode = entry.memo ?? entry.Memo ?? entry.MEMO;
+    if (memoNode && typeof memoNode === "object") {
+      frameLocked = memoNode.locked === true || memoNode.isLocked === true || isTruthy(memoNode.locked ?? memoNode.isLocked);
+    } else if (memoNode !== undefined) {
+      frameLocked = memoNode === true || isTruthy(memoNode);
     }
   }
 
@@ -444,7 +449,18 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
     box.querySelectorAll(".memo-save-code").forEach((b) => b.addEventListener("click", () => saveMemoToRTDB(b.dataset.code)));
     box.querySelectorAll(".memo-lock-code").forEach((b) => b.addEventListener("click", async () => {
       const c = b.dataset.code;
-      codeLocksMap[c] = !codeLocksMap[c];
+      const nextCodeLock = !codeLocksMap[c];
+      codeLocksMap[c] = nextCodeLock;
+      try {
+        const code = await getMyCentreCode();
+        const fk = makeFrameKey(activeDate, activeShift);
+        const safeCodeKey = c.replace(/[.#$/\[\]]/g, "_");
+        await set(ref(rtdb, `centers/${code}/codeLocks/${fk}/${safeCodeKey}`), {
+          locked: nextCodeLock,
+          updatedBy: userKey,
+          updatedAt: new Date().toISOString()
+        });
+      } catch (_) {}
       await saveMemoToRTDB(c, true);
       renderCodeCards();
       renderTable();
@@ -858,8 +874,23 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
   });
   container.querySelector("#memoSaveAllBtn").addEventListener("click", () => saveMemoToRTDB(null, false));
   container.querySelector("#memoLockBtn").addEventListener("click", async () => {
-    await saveFrameModuleLock(activeDate, activeShift, "memo", !isLocked, username);
-    await syncLocks();
+    const nextLocked = !isLocked;
+    try {
+      await saveFrameModuleLock(activeDate, activeShift, "memo", nextLocked, username);
+      const code = await getMyCentreCode();
+      const fk = makeFrameKey(activeDate, activeShift);
+      await set(ref(rtdb, `centers/${code}/locks/${fk}/memo`), {
+        locked: nextLocked,
+        updatedBy: userKey,
+        updatedAt: new Date().toISOString()
+      });
+      isLocked = nextLocked;
+      applyLockUI();
+      await syncLocks();
+      setOk(nextLocked ? "Global Memo locked." : "Global Memo unlocked.");
+    } catch (e) {
+      setErr(e?.message || "Lock/Unlock update failed.");
+    }
   });
   container.querySelector("#memoResetBtn").addEventListener("click", async () => {
     if (isLocked || Object.values(codeLocksMap).some(Boolean)) return setErr("Memo locked hai.");
