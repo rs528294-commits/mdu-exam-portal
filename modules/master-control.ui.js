@@ -117,6 +117,17 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
   let stPage = 1;
   let stPageSize = "50";
   let stQuery = "";
+  let stSortField = ""; // "" = default order
+  let stSortDir = "asc"; // "asc" | "desc"
+  let stColFilters = {
+    course: "",
+    paperCode: "",
+    rollNo: "",
+    semester: "",
+    studentName: "",
+    subjectName: "",
+    type: ""
+  };
 
   let unsubRooms = null;
   let unsubStaff = null;
@@ -395,17 +406,118 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
       container.querySelector("#stNextBtn").disabled = data.page >= data.totalPages;
 
       const box = container.querySelector("#mcStudentsBox");
-      if (!data.rows.length) { box.innerHTML = "<small>No matching students.</small>"; return; }
-      box.innerHTML = `<table><thead><tr><th><input type="checkbox" id="stSelectAll" /></th><th>Course</th><th>QPID / Paper Code</th><th>Roll No</th><th>Sem</th><th>Student Name</th><th>Subject Name</th><th>Type</th></tr></thead><tbody>${
-        data.rows.map((r) => `<tr>
-          <td><input type="checkbox" class="st-chk" data-key="${esc(r.recordKey)}" /></td>
-          <td>${esc(r.course)}</td><td><b>${esc(r.paperCode)}</b></td><td>${esc(r.rollNo)}</td>
-          <td>${esc(r.semester)}</td><td>${esc(r.studentName)}</td><td>${esc(r.subjectName)}</td><td>${esc(r.type)}</td>
-        </tr>`).join("")
-      }</tbody></table>`;
+      let rowsView = [...(data.rows || [])];
+
+      // Column-level filters (client-side on current loaded page/set)
+      const colKeys = ["course", "paperCode", "rollNo", "semester", "studentName", "subjectName", "type"];
+      rowsView = rowsView.filter((r) =>
+        colKeys.every((k) => {
+          const fv = String(stColFilters[k] || "").trim().toLowerCase();
+          if (!fv) return true;
+          return String(r[k] || "").toLowerCase().includes(fv);
+        })
+      );
+
+      // Optional sorting only when user explicitly selects a header sort
+      if (stSortField) {
+        const mult = stSortDir === "desc" ? -1 : 1;
+        rowsView.sort((a, b) => {
+          const av = String(a[stSortField] ?? "").trim();
+          const bv = String(b[stSortField] ?? "").trim();
+          const na = Number(av);
+          const nb = Number(bv);
+          if (Number.isFinite(na) && Number.isFinite(nb) && av !== "" && bv !== "") {
+            return (na - nb) * mult;
+          }
+          return av.localeCompare(bv, undefined, { numeric: true, sensitivity: "base" }) * mult;
+        });
+      }
+
+      const sortArrow = (field) => {
+        if (stSortField !== field) return "⇅";
+        return stSortDir === "asc" ? "▲" : "▼";
+      };
+
+      const colsMeta = [
+        ["course", "Course"],
+        ["paperCode", "QPID / Paper Code"],
+        ["rollNo", "Roll No"],
+        ["semester", "Sem"],
+        ["studentName", "Student Name"],
+        ["subjectName", "Subject Name"],
+        ["type", "Type"]
+      ];
+
+      const headerCells = colsMeta.map(([field, label]) => `
+        <th>
+          <div style="display:flex;align-items:center;gap:4px;justify-content:space-between;">
+            <span>${esc(label)}</span>
+            <button type="button" class="ghost st-sort-btn" data-sort="${field}" style="padding:1px 5px;font-size:11px;" title="Sort Asc/Desc">${sortArrow(field)}</button>
+          </div>
+          <input type="text" class="st-col-filter" data-col="${field}" value="${esc(stColFilters[field] || "")}" placeholder="Filter..." style="width:100%;margin-top:4px;padding:2px 4px;font-size:11px;" />
+        </th>
+      `).join("");
+
+      const bodyHtml = rowsView.length
+        ? rowsView.map((r) => `<tr>
+            <td><input type="checkbox" class="st-chk" data-key="${esc(r.recordKey)}" /></td>
+            <td>${esc(r.course)}</td><td><b>${esc(r.paperCode)}</b></td><td>${esc(r.rollNo)}</td>
+            <td>${esc(r.semester)}</td><td>${esc(r.studentName)}</td><td>${esc(r.subjectName)}</td><td>${esc(r.type)}</td>
+          </tr>`).join("")
+        : `<tr><td colspan="8" style="text-align:center;padding:12px;">No matching students for column filter.</td></tr>`;
+
+      box.innerHTML = `
+        <div class="row" style="justify-content:space-between;margin-bottom:6px;">
+          <span class="small">
+            ${stSortField ? `Sorted by <b>${esc(stSortField)}</b> (${stSortDir.toUpperCase()})` : "Order: <b>Default</b>"}
+          </span>
+          <button type="button" class="ghost" id="stResetSortFilterBtn">Reset Sort &amp; Filters</button>
+        </div>
+        <table><thead><tr><th><input type="checkbox" id="stSelectAll" /></th>${headerCells}</tr></thead><tbody>${bodyHtml}</tbody></table>
+      `;
+
       const selAll = box.querySelector("#stSelectAll");
       selAll?.addEventListener("change", () => {
         box.querySelectorAll(".st-chk").forEach((c) => { c.checked = selAll.checked; });
+      });
+
+      box.querySelectorAll(".st-sort-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const field = btn.dataset.sort;
+          if (stSortField !== field) {
+            stSortField = field;
+            stSortDir = "asc";
+          } else if (stSortDir === "asc") {
+            stSortDir = "desc";
+          } else {
+            // 3rd click returns to default order
+            stSortField = "";
+            stSortDir = "asc";
+          }
+          loadStudentsTable();
+        });
+      });
+
+      box.querySelectorAll(".st-col-filter").forEach((inp) => {
+        inp.addEventListener("input", () => {
+          stColFilters[inp.dataset.col] = inp.value;
+          loadStudentsTable();
+        });
+      });
+
+      box.querySelector("#stResetSortFilterBtn")?.addEventListener("click", () => {
+        stSortField = "";
+        stSortDir = "asc";
+        stColFilters = {
+          course: "",
+          paperCode: "",
+          rollNo: "",
+          semester: "",
+          studentName: "",
+          subjectName: "",
+          type: ""
+        };
+        loadStudentsTable();
       });
     } catch (e) { showErr(e); }
   }
