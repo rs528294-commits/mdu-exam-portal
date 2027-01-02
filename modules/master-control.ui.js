@@ -114,6 +114,9 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
   let frameLocks = {};
   let codeLocks = {};
   let qpidMetaMap = {};
+  let qpidStudentsMap = {};
+  let schShowStrength = false;
+  let schModalQpid = "";
 
   let stPage = 1;
   let stPageSize = "50";
@@ -259,7 +262,39 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
         </div>
       </div>
 
+      <div class="subbox row" style="justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
+        <div class="row" style="gap:8px;flex-wrap:wrap;">
+          <label class="small fw-bold" style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+            <input type="checkbox" id="schShowStrengthChk" />
+            Show Strength (Student Count)
+          </label>
+          <span id="schPendingBadge" class="badge badge-ov">Pending: 0</span>
+          <span id="schCompleteBadge" class="badge badge-base">Complete: 0</span>
+        </div>
+        <span class="small" style="color:#475569;">Date &amp; Shift save karte hi code Pending se Complete mein chala jayega.</span>
+      </div>
+
+      <div id="mcSchPendingWrap" class="hidden" style="margin-bottom:12px;">
+        <div style="background:#fef2f2;border:1.5px solid #fca5a5;border-radius:8px;padding:10px;">
+          <strong style="color:#991b1b;display:block;margin-bottom:6px;">Pending Exam Codes (Date / Shift Missing)</strong>
+          <div id="mcSchPendingTable"></div>
+        </div>
+      </div>
+
+      <div id="mcSchCompleteHeader" style="font-weight:700;margin:6px 0 4px 0;color:#0f172a;">
+        Complete Exam Schedule for Question Paper ID Given Below
+      </div>
       <div id="mcSchTable"></div>
+
+      <div id="schStudentModal" class="hidden" style="position:fixed;inset:0;background:rgba(15,23,42,0.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px;">
+        <div style="background:#fff;color:#0f172a;border-radius:10px;max-width:760px;width:100%;max-height:82vh;display:flex;flex-direction:column;box-shadow:0 12px 32px rgba(0,0,0,0.28);overflow:hidden;">
+          <div style="padding:10px 14px;background:#1e293b;color:#fff;display:flex;justify-content:space-between;align-items:center;">
+            <strong id="schModalTitle">Students for QPID</strong>
+            <button type="button" id="schModalCloseBtn" class="ghost" style="color:#fff;border-color:#fff;padding:2px 10px;">Close</button>
+          </div>
+          <div id="schModalBody" style="padding:12px;overflow:auto;"></div>
+        </div>
+      </div>
     </div>
 
     <div class="subpane hidden" data-pane="locks">
@@ -397,7 +432,15 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
           if (!map[code].subject && r.subjectName) map[code].subject = r.subjectName;
         }
       });
+      const stByCode = {};
+      data.rows.forEach((r) => {
+        const code = normalizeQpid(r.paperCode);
+        if (!code) return;
+        if (!stByCode[code]) stByCode[code] = [];
+        stByCode[code].push(r);
+      });
       qpidMetaMap = map;
+      qpidStudentsMap = stByCode;
       if (data.totalAll > 0) onCounts?.({ students: data.totalAll });
       renderSchedule();
     } catch (_) {}
@@ -881,23 +924,116 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
 
   function renderSchedule() {
     pushCounts();
+    const pendingWrap = container.querySelector("#mcSchPendingWrap");
+    const pendingEl = container.querySelector("#mcSchPendingTable");
+    const pendingBadge = container.querySelector("#schPendingBadge");
+    const completeBadge = container.querySelector("#schCompleteBadge");
     const el = container.querySelector("#mcSchTable");
-    if (!schList.length) { el.innerHTML = "<small>No schedule rows.</small>"; return; }
-    const sortedList = sortScheduleRows(schList);
-    el.innerHTML = `<table><thead><tr><th><input type="checkbox" id="schSelectAll" /></th><th>QPID / Code</th><th>Date</th><th>Shift</th><th>Class</th><th>Sem</th><th>Subject</th><th>Actions</th></tr></thead><tbody>${
+
+    // Determine which unique QPIDs from student master already have a valid Date + Shift in schedule
+    const scheduledSet = new Set();
+    const completeList = [];
+    (schList || []).forEach((s) => {
+      const dt = normDateISO(s["Exam Date"] ?? s.Date ?? s.date ?? s.examDate ?? "");
+      const qpid = normalizeQpid(s["Paper Code"] ?? s.paperCode ?? s.code ?? "");
+      if (qpid && dt) {
+        scheduledSet.add(qpid);
+        completeList.push(s);
+      }
+    });
+
+    const pendingCodes = Object.keys(qpidMetaMap || {})
+      .map((c) => normalizeQpid(c))
+      .filter((c) => c && !scheduledSet.has(c))
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+
+    if (pendingBadge) pendingBadge.textContent = `Pending: ${pendingCodes.length}`;
+    if (completeBadge) completeBadge.textContent = `Complete: ${completeList.length}`;
+
+    if (pendingWrap && pendingEl) {
+      if (!pendingCodes.length) {
+        pendingWrap.classList.add("hidden");
+        pendingEl.innerHTML = "";
+      } else {
+        pendingWrap.classList.remove("hidden");
+        const strHead = schShowStrength ? "<th>Strength</th>" : "";
+        pendingEl.innerHTML = `<table><thead><tr><th>QPID / Code</th>${strHead}<th>Class</th><th>Sem</th><th>Subject</th><th>Date</th><th>Shift</th><th>Action</th></tr></thead><tbody>${
+          pendingCodes.map((qpid) => {
+            const stMeta = qpidMetaMap[qpid] || {};
+            const cnt = (qpidStudentsMap[qpid] || []).length;
+            const cls = cleanCourseOnly(stMeta.className || "") || "-";
+            const sem = extractSemNum(stMeta.semester || "", stMeta.className || "") || "-";
+            const sub = stMeta.subject || "-";
+            const strTd = schShowStrength ? `<td><b>${cnt}</b></td>` : "";
+            return `<tr>
+              <td><b>${esc(qpid)}</b> <button type="button" class="ghost sch-view-st" data-qpid="${esc(qpid)}" style="padding:1px 6px;font-size:11px;margin-left:4px;">Students</button></td>
+              ${strTd}
+              <td>${esc(cls)}</td>
+              <td>${esc(sem)}</td>
+              <td>${esc(sub)}</td>
+              <td><input type="date" class="sch-pend-date" data-qpid="${esc(qpid)}" style="padding:2px 4px;font-size:12px;" /></td>
+              <td>
+                <select class="sch-pend-shift" data-qpid="${esc(qpid)}" style="padding:2px 4px;font-size:12px;">
+                  <option value="Morning">Morning</option>
+                  <option value="Evening">Evening</option>
+                </select>
+              </td>
+              <td><button type="button" class="secondary sch-pend-save" data-qpid="${esc(qpid)}" style="padding:2px 8px;font-size:12px;">Save</button></td>
+            </tr>`;
+          }).join("")
+        }</tbody></table>`;
+
+        pendingEl.querySelectorAll(".sch-view-st").forEach((btn) => {
+          btn.addEventListener("click", () => openSchStudentModal(btn.dataset.qpid));
+        });
+
+        pendingEl.querySelectorAll(".sch-pend-save").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const qpid = btn.dataset.qpid;
+            const dt = pendingEl.querySelector(`.sch-pend-date[data-qpid="${CSS.escape(qpid)}"]`)?.value || "";
+            const sh = pendingEl.querySelector(`.sch-pend-shift[data-qpid="${CSS.escape(qpid)}"]`)?.value || "Morning";
+            if (!dt) return showErr(`QPID ${qpid} ke liye Exam Date select karein.`);
+            const stMeta = qpidMetaMap[qpid] || {};
+            try {
+              await saveScheduleItem({
+                id: "",
+                paperCode: qpid,
+                date: dt,
+                shift: normShift(sh),
+                className: cleanCourseOnly(stMeta.className || ""),
+                semester: extractSemNum(stMeta.semester || "", stMeta.className || ""),
+                subject: stMeta.subject || "",
+                username
+              });
+              showOk(`QPID ${qpid} (${fmtDate(dt)} - ${sh}) Complete Schedule mein save ho gaya.`);
+            } catch (err) { showErr(err); }
+          });
+        });
+      }
+    }
+
+    if (!completeList.length) { el.innerHTML = "<small>No complete schedule rows yet.</small>"; return; }
+    const sortedList = sortScheduleRows(completeList);
+    const strHeadMain = schShowStrength ? "<th>Strength</th>" : "";
+    el.innerHTML = `<table><thead><tr><th><input type="checkbox" id="schSelectAll" /></th><th>QPID / Code</th>${strHeadMain}<th>Date</th><th>Shift</th><th>Class</th><th>Sem</th><th>Subject</th><th>Actions</th></tr></thead><tbody>${
       sortedList.map((s) => {
         const dt = normDateISO(s["Exam Date"] ?? s.Date ?? s.date ?? s.examDate ?? "");
         const qpid = normalizeQpid(s["Paper Code"] ?? s.paperCode ?? s.code ?? "");
         const stMeta = qpidMetaMap[qpid] || {};
+        const cnt = (qpidStudentsMap[qpid] || []).length;
         const rawCls = s.Class || s.className || s.Course || s.course || stMeta.className || "";
         const semRaw = s.Semester || s.semester || s.Sem || s.sem || stMeta.semester || "";
         const cls = cleanCourseOnly(rawCls) || "-";
         const sem = extractSemNum(semRaw, rawCls) || "-";
         const sub = s.Subject || s.subject || s["Subject Name"] || stMeta.subject || "-";
         const sh = normShift(s.Shift ?? s.shift ?? "Morning");
-        return `<tr><td><input type="checkbox" class="sch-chk" data-id="${esc(s.id)}" /></td><td><b>${esc(qpid)}</b></td><td>${esc(fmtDate(dt))}</td><td>${esc(sh)}</td><td>${esc(cls)}</td><td>${esc(sem)}</td><td>${esc(sub)}</td><td><button type="button" class="ghost" data-esch="${esc(s.id)}">Edit</button> <button type="button" class="ghost" data-dsch="${esc(s.id)}">Del</button></td></tr>`;
+        const strTd = schShowStrength ? `<td><b>${cnt}</b></td>` : "";
+        return `<tr><td><input type="checkbox" class="sch-chk" data-id="${esc(s.id)}" /></td><td><b>${esc(qpid)}</b> <button type="button" class="ghost sch-view-st-main" data-qpid="${esc(qpid)}" style="padding:1px 6px;font-size:11px;margin-left:4px;">Students</button></td>${strTd}<td>${esc(fmtDate(dt))}</td><td>${esc(sh)}</td><td>${esc(cls)}</td><td>${esc(sem)}</td><td>${esc(sub)}</td><td><button type="button" class="ghost" data-esch="${esc(s.id)}">Edit</button> <button type="button" class="ghost" data-dsch="${esc(s.id)}">Del</button></td></tr>`;
       }).join("")
     }</tbody></table>`;
+    el.querySelectorAll(".sch-view-st-main").forEach((btn) => {
+      btn.addEventListener("click", () => openSchStudentModal(btn.dataset.qpid));
+    });
     const schSelAll = el.querySelector("#schSelectAll");
     schSelAll?.addEventListener("change", () => {
       el.querySelectorAll(".sch-chk").forEach((c) => { c.checked = schSelAll.checked; });
@@ -924,6 +1060,47 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
       showOk("Schedule deleted.");
     }));
   }
+  container.querySelector("#schShowStrengthChk")?.addEventListener("change", (e) => {
+    schShowStrength = Boolean(e.target.checked);
+    renderSchedule();
+  });
+
+  const closeSchModal = () => {
+    schModalQpid = "";
+    container.querySelector("#schStudentModal")?.classList.add("hidden");
+  };
+  container.querySelector("#schModalCloseBtn")?.addEventListener("click", closeSchModal);
+  container.querySelector("#schStudentModal")?.addEventListener("click", (e) => {
+    if (e.target.id === "schStudentModal") closeSchModal();
+  });
+
+  function openSchStudentModal(qpid) {
+    const code = normalizeQpid(qpid);
+    const list = qpidStudentsMap[code] || [];
+    schModalQpid = code;
+    const modal = container.querySelector("#schStudentModal");
+    const title = container.querySelector("#schModalTitle");
+    const body = container.querySelector("#schModalBody");
+    if (!modal || !title || !body) return;
+    title.textContent = `Students for QPID ${code} (${list.length})`;
+    if (!list.length) {
+      body.innerHTML = `<div class="small">No students found for QPID ${esc(code)}.</div>`;
+    } else {
+      body.innerHTML = `<table><thead><tr><th>Sr.</th><th>Roll No</th><th>Student Name</th><th>Course</th><th>Sem</th><th>Subject</th><th>Type</th></tr></thead><tbody>${
+        list.map((r, idx) => `<tr>
+          <td>${idx + 1}</td>
+          <td><b>${esc(r.rollNo)}</b></td>
+          <td>${esc(r.studentName)}</td>
+          <td>${esc(r.course)}</td>
+          <td>${esc(r.semester)}</td>
+          <td>${esc(r.subjectName)}</td>
+          <td>${esc(r.type)}</td>
+        </tr>`).join("")
+      }</tbody></table>`;
+    }
+    modal.classList.remove("hidden");
+  }
+
   container.querySelector("#mcClearSchBtn").addEventListener("click", () => {
     container.querySelector("#mcSchForm").reset();
     container.querySelector("#mcSchId").value = "";
