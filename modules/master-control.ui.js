@@ -211,6 +211,31 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     </div>
 
     <div class="subpane hidden" data-pane="schedule">
+      <div class="subbox" style="margin-bottom:8px;">
+        <details>
+          <summary class="small fw-bold" style="cursor:pointer;">Paste Excel Exam Schedule (Copy-Paste Full Table / Single Row)</summary>
+          <div style="overflow:auto;margin-top:6px;border:1px solid #cbd5e1;border-radius:6px;background:#f8fafc;">
+            <table style="width:100%;font-size:11.5px;border-collapse:collapse;">
+              <thead>
+                <tr style="background:#1e293b;color:#fff;">
+                  <th>Col 1: Paper Code / QPID</th>
+                  <th>Col 2: Exam Date (YYYY-MM-DD / DD-MM-YYYY)</th>
+                  <th>Col 3: Shift (Morning/Evening)</th>
+                  <th>Col 4: Class / Course (Optional)</th>
+                  <th>Col 5: Sem (Optional)</th>
+                  <th>Col 6: Subject (Optional)</th>
+                </tr>
+              </thead>
+            </table>
+          </div>
+          <textarea id="schPasteArea" rows="4" placeholder="Excel se schedule rows copy karke yahan Ctrl+V karein..." style="width:100%;margin-top:4px;font-family:monospace;font-size:12px;"></textarea>
+          <div class="row" style="margin-top:6px;justify-content:space-between;">
+            <button type="button" id="schPasteImportBtn" class="secondary">Import / Update Pasted Schedule</button>
+            <span class="small" style="color:#475569;">Blank Class/Sem/Subject students data se auto-fill honge.</span>
+          </div>
+        </details>
+      </div>
+
       <form id="mcSchForm" class="row" style="margin-bottom:8px;">
         <input id="mcSchId" type="hidden" />
         <input id="mcSchCode" placeholder="QPID (e.g. 61251 / 61251-A)" required style="width:180px;" />
@@ -225,6 +250,15 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
         <button type="submit">Save / Update</button>
         <button type="button" id="mcClearSchBtn" class="ghost">Clear</button>
       </form>
+
+      <div class="subbox row" style="justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:8px;background:#fff7ed;border-color:#fdba74;">
+        <span class="small fw-bold">Schedule Bulk Delete (7-Day Recycle Bin):</span>
+        <div class="row" style="flex-wrap:wrap;gap:6px;">
+          <button type="button" id="schDelSelectedBtn" class="warn">Delete Selected</button>
+          <button type="button" id="schClearAllBtn" class="warn">Clear All Schedule</button>
+        </div>
+      </div>
+
       <div id="mcSchTable"></div>
     </div>
 
@@ -850,7 +884,7 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     const el = container.querySelector("#mcSchTable");
     if (!schList.length) { el.innerHTML = "<small>No schedule rows.</small>"; return; }
     const sortedList = sortScheduleRows(schList);
-    el.innerHTML = `<table><thead><tr><th>QPID / Code</th><th>Date</th><th>Shift</th><th>Class</th><th>Sem</th><th>Subject</th><th>Actions</th></tr></thead><tbody>${
+    el.innerHTML = `<table><thead><tr><th><input type="checkbox" id="schSelectAll" /></th><th>QPID / Code</th><th>Date</th><th>Shift</th><th>Class</th><th>Sem</th><th>Subject</th><th>Actions</th></tr></thead><tbody>${
       sortedList.map((s) => {
         const dt = normDateISO(s["Exam Date"] ?? s.Date ?? s.date ?? s.examDate ?? "");
         const qpid = normalizeQpid(s["Paper Code"] ?? s.paperCode ?? s.code ?? "");
@@ -861,9 +895,13 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
         const sem = extractSemNum(semRaw, rawCls) || "-";
         const sub = s.Subject || s.subject || s["Subject Name"] || stMeta.subject || "-";
         const sh = normShift(s.Shift ?? s.shift ?? "Morning");
-        return `<tr><td><b>${esc(qpid)}</b></td><td>${esc(fmtDate(dt))}</td><td>${esc(sh)}</td><td>${esc(cls)}</td><td>${esc(sem)}</td><td>${esc(sub)}</td><td><button type="button" class="ghost" data-esch="${esc(s.id)}">Edit</button> <button type="button" class="ghost" data-dsch="${esc(s.id)}">Del</button></td></tr>`;
+        return `<tr><td><input type="checkbox" class="sch-chk" data-id="${esc(s.id)}" /></td><td><b>${esc(qpid)}</b></td><td>${esc(fmtDate(dt))}</td><td>${esc(sh)}</td><td>${esc(cls)}</td><td>${esc(sem)}</td><td>${esc(sub)}</td><td><button type="button" class="ghost" data-esch="${esc(s.id)}">Edit</button> <button type="button" class="ghost" data-dsch="${esc(s.id)}">Del</button></td></tr>`;
       }).join("")
     }</tbody></table>`;
+    const schSelAll = el.querySelector("#schSelectAll");
+    schSelAll?.addEventListener("change", () => {
+      el.querySelectorAll(".sch-chk").forEach((c) => { c.checked = schSelAll.checked; });
+    });
     el.querySelectorAll("[data-esch]").forEach((btn) => btn.addEventListener("click", () => {
       const s = schList.find((x) => x.id === btn.dataset.esch);
       if (!s) return;
@@ -889,6 +927,85 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
   container.querySelector("#mcClearSchBtn").addEventListener("click", () => {
     container.querySelector("#mcSchForm").reset();
     container.querySelector("#mcSchId").value = "";
+  });
+
+  container.querySelector("#schDelSelectedBtn")?.addEventListener("click", async () => {
+    const ids = [...container.querySelectorAll(".sch-chk:checked")].map((c) => c.dataset.id).filter(Boolean);
+    if (!ids.length) return showErr("Pehle schedule rows select karein.");
+    if (!confirmBilingualDelete(`Selected schedule rows: ${ids.length}`)) return;
+    try {
+      const moved = await deleteScheduleToTrash(ids);
+      showOk(`${moved} schedule records moved to 7-day Recycle Bin.`);
+    } catch (err) { showErr(err); }
+  });
+
+  container.querySelector("#schClearAllBtn")?.addEventListener("click", async () => {
+    const ids = (schList || []).map((s) => s.id).filter(Boolean);
+    if (!ids.length) return showErr("Delete karne ke liye koi schedule record nahi hai.");
+    if (!confirmBilingualDelete(`ALL schedule records (${ids.length}) will be moved to Recycle Bin.`)) return;
+    try {
+      const moved = await deleteScheduleToTrash(ids);
+      showOk(`${moved} schedule records moved to 7-day Recycle Bin.`);
+    } catch (err) { showErr(err); }
+  });
+
+  container.querySelector("#schPasteImportBtn")?.addEventListener("click", async () => {
+    const rawTxt = (container.querySelector("#schPasteArea")?.value || "").trim();
+    if (!rawTxt) return showErr("Pehle Excel schedule rows paste karein.");
+    const lines = rawTxt.split(/\r?\n/).map((l) => l.replace(/\r$/, "")).filter((l) => l.trim() !== "");
+    if (!lines.length) return showErr("Paste kiya hua schedule data valid nahi mila.");
+    const splitLine = (l) => l.includes("\t") ? l.split("\t").map((c) => c.trim()) : l.split(",").map((c) => c.trim());
+    const firstCols = splitLine(lines[0]).map((c) => c.toLowerCase().replace(/[^a-z0-9]/g, ""));
+    const hasHeader = firstCols.some((c) => ["papercode", "qpid", "examdate", "date", "shift"].includes(c));
+
+    const dataRows = hasHeader
+      ? lines.slice(1).map((line) => {
+          const cols = splitLine(line);
+          const obj = {};
+          splitLine(lines[0]).forEach((h, idx) => { if (h) obj[h] = cols[idx] ?? ""; });
+          return {
+            paperCode: obj["Paper Code"] ?? obj.paperCode ?? obj.QPID ?? obj.qpid ?? obj.Code ?? obj.code ?? cols[0] ?? "",
+            date: obj["Exam Date"] ?? obj.examDate ?? obj.Date ?? obj.date ?? cols[1] ?? "",
+            shift: obj.Shift ?? obj.shift ?? cols[2] ?? "Morning",
+            className: obj.Class ?? obj.className ?? obj.Course ?? obj.course ?? cols[3] ?? "",
+            semester: obj.Semester ?? obj.semester ?? obj.Sem ?? obj.sem ?? cols[4] ?? "",
+            subject: obj.Subject ?? obj.subject ?? obj["Subject Name"] ?? cols[5] ?? ""
+          };
+        })
+      : lines.map((line) => {
+          const cols = splitLine(line);
+          return {
+            paperCode: cols[0] || "",
+            date: cols[1] || "",
+            shift: cols[2] || "Morning",
+            className: cols[3] || "",
+            semester: cols[4] || "",
+            subject: cols[5] || ""
+          };
+        });
+
+    let saved = 0, skipped = 0;
+    try {
+      for (const row of dataRows) {
+        const qpid = normalizeQpid(row.paperCode);
+        const dt = normDateISO(row.date);
+        if (!qpid || !dt) { skipped++; continue; }
+        const stMeta = qpidMetaMap[qpid] || {};
+        await saveScheduleItem({
+          id: "",
+          paperCode: qpid,
+          date: dt,
+          shift: normShift(row.shift || "Morning"),
+          className: cleanCourseOnly(row.className) || stMeta.className || "",
+          semester: extractSemNum(row.semester, row.className) || stMeta.semester || "",
+          subject: String(row.subject || "").trim() || stMeta.subject || "",
+          username
+        });
+        saved++;
+      }
+      container.querySelector("#schPasteArea").value = "";
+      showOk(`Schedule paste complete: ${saved} saved/updated, ${skipped} skipped.`);
+    } catch (err) { showErr(err); }
   });
   container.querySelector("#mcSchForm").addEventListener("submit", async (e) => {
     e.preventDefault();
