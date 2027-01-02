@@ -657,12 +657,40 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
   });
 
   
-  container.querySelector("#stPasteImportBtn")?.addEventListener("click", async () => {
-    const rawTxt = (container.querySelector("#stPasteArea")?.value || "").trim();
-    if (!rawTxt) return showErr("Pehle Excel rows paste karein.");
-    const lines = rawTxt.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    const rows = lines.map((line) => {
-      const cols = line.split(/\t|,/).map((c) => c.trim());
+  function parsePastedStatementText(rawTxt) {
+    const lines = String(rawTxt || "").split(/\r?\n/).map((l) => l.replace(/\r$/, "")).filter((l) => l.trim() !== "");
+    if (!lines.length) return [];
+    const splitLine = (l) => l.includes("\t") ? l.split("\t").map((c) => c.trim()) : l.split(",").map((c) => c.trim());
+    const firstCols = splitLine(lines[0]).map((c) => c.toLowerCase().replace(/[^a-z0-9]/g, ""));
+    const hasHeader = firstCols.some((c) => ["rollno", "studentname", "coursename", "qpid1", "papercode", "examtypename"].includes(c));
+
+    if (hasHeader) {
+      const headers = splitLine(lines[0]);
+      return lines.slice(1).map((line) => {
+        const cols = splitLine(line);
+        const obj = {};
+        headers.forEach((h, idx) => { if (h) obj[h] = cols[idx] ?? ""; });
+        return obj;
+      });
+    }
+
+    return lines.map((line) => {
+      const cols = splitLine(line);
+      // 14-col ASPxGridView format: Exam Type Name, roll_no, Student Name, Father Name, Gender, Course Name, Sem/Semester, Centre Code, Centre Name, Subject Code, Subject Name, QPID1, QPID2, QPID3
+      if (cols.length >= 11 && (/regular|reappear/i.test(cols[0]) || /^\d{5,}$/.test(cols[1]))) {
+        return {
+          "Exam Type Name": cols[0] || "",
+          "roll_no": cols[1] || "",
+          "Student Name": cols[2] || "",
+          "Course Name": cols[5] || "",
+          "Semester": cols[6] || "",
+          "Subject Name": cols[10] || "",
+          "QPID1": cols[11] || "",
+          "QPID2": cols[12] || "",
+          "QPID3": cols[13] || ""
+        };
+      }
+      // Simple 7-col format
       return {
         "Roll No": cols[0] || "",
         "Student Name": cols[1] || "",
@@ -673,10 +701,17 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
         "Type": cols[6] || ""
       };
     });
+  }
+
+  container.querySelector("#stPasteImportBtn")?.addEventListener("click", async () => {
+    const rawTxt = (container.querySelector("#stPasteArea")?.value || "").trim();
+    if (!rawTxt) return showErr("Pehle Excel table ya row paste karein.");
+    const rows = parsePastedStatementText(rawTxt);
+    if (!rows.length) return showErr("Paste kiya hua data valid nahi mila.");
     const selType = container.querySelector("#stPasteType")?.value || "AUTO";
     const res = await uploadCentreStatementRows(rows, username, selType === "AUTO" ? "" : selType);
     container.querySelector("#stPasteArea").value = "";
-    showOk(`Pasted import: +${res.added}, Filled ${res.filledBlanks}, Skipped ${res.skipped}`);
+    showOk(`Pasted import: +${res.added}, Updated ${res.filledBlanks}, Skipped ${res.skipped}`);
     await loadQpidMetaMap();
     await loadStudentsTable();
   });
