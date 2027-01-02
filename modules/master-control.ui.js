@@ -13,9 +13,25 @@ import {
   uploadCentreStatementRows,
   syncMasterWorkbookData,
   getStudentsPage,
+  deleteStudentsByFilterToTrash,
+  deleteStaffToTrash,
+  deleteScheduleToTrash,
+  deleteRoomsToTrash,
+  listTrashItems,
+  restoreTrashItem,
+  purgeExpiredTrash,
   normalizeQpid
 } from "../services/master-control.service.js";
 import { normDateISO, normShift } from "../services/center-db.service.js";
+
+const TRASH_CONFIRM_MSG =
+  "चेतावनी / Warning:\n" +
+  "क्या आप चुना हुआ डेटा हटाना चाहते हैं? हटाया गया डेटा तुरंत सभी मॉड्यूल से छिप जाएगा और 7 दिनों तक Recycle Bin में सुरक्षित रहेगा। 7 दिन बाद यह डेटाबेस से स्थायी रूप से हट जाएगा।\n" +
+  "Do you want to delete the selected data? Deleted records will immediately disappear from all portal modules and stay in the Recycle Bin for 7 days, after which they will be permanently deleted from the database.";
+
+function confirmBilingualDelete(extraNote = "") {
+  return confirm(extraNote ? `${TRASH_CONFIRM_MSG}\n\n${extraNote}` : TRASH_CONFIRM_MSG);
+}
 
 function esc(v) {
   return String(v ?? "")
@@ -120,11 +136,16 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
         <button type="button" id="mcSyncMasterBtn">Sync Master File</button>
         <span id="mcMasterStatus" class="small ok"></span>
       </div>
-      <div class="row">
-        <label class="small fw-bold">Upload Cut-List / Statement (.xlsx):
+      <div class="row" style="flex-wrap:wrap;gap:8px;">
+        <label class="small fw-bold">Centre Statement (.xlsx):
           <input type="file" id="mcStmtFile" accept=".xlsx,.xls" />
         </label>
-        <button type="button" id="mcUploadStmtBtn" class="secondary">Upload Cut-List</button>
+        <select id="mcStmtType">
+          <option value="AUTO">Auto (From Sheet)</option>
+          <option value="Regular">Regular Centre Statement</option>
+          <option value="Reappear">Re-appear Centre Statement</option>
+        </select>
+        <button type="button" id="mcUploadStmtBtn" class="secondary">Upload Centre Statement</button>
         <span id="mcStmtStatus" class="small ok"></span>
       </div>
     </div>
@@ -134,6 +155,7 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
       <button type="button" class="subtab" data-sub="schedule">Exam Schedule</button>
       <button type="button" class="subtab" data-sub="locks">Frame &amp; Code Locks</button>
       <button type="button" class="subtab" data-sub="students">Students</button>
+      <button type="button" class="subtab" data-sub="trash">Recycle Bin (7 Days)</button>
     </div>
 
     <div id="mcMsg" class="ok"></div>
@@ -188,6 +210,33 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     </div>
 
     <div class="subpane hidden" data-pane="students">
+      <div class="subbox" style="margin-bottom:8px;">
+        <div class="row" style="flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+          <input id="stDelQpid" placeholder="Filter QPID to Delete" style="width:155px;" />
+          <input id="stDelCourse" placeholder="Filter Course to Delete" style="width:185px;" />
+          <input id="stDelSem" placeholder="Sem" style="width:70px;" />
+          <select id="stDelType">
+            <option value="">All Types</option>
+            <option value="Regular">Regular</option>
+            <option value="Reappear">Reappear</option>
+          </select>
+          <button type="button" id="stDelFilteredBtn" class="warn">Delete Filtered</button>
+          <button type="button" id="stDelSelectedBtn" class="warn">Delete Selected</button>
+          <button type="button" id="stClearAllBtn" class="warn">Clear All Students</button>
+        </div>
+        <details>
+          <summary class="small fw-bold" style="cursor:pointer;">Paste Excel Table Rows (TSV / Copy-Paste)</summary>
+          <textarea id="stPasteArea" rows="3" placeholder="Paste Excel rows here (Roll No, Student Name, Course, Sem, Paper Code, Subject, Type)..." style="width:100%;margin-top:6px;"></textarea>
+          <div class="row" style="margin-top:6px;">
+            <select id="stPasteType">
+              <option value="AUTO">Auto Type</option>
+              <option value="Regular">Regular</option>
+              <option value="Reappear">Reappear</option>
+            </select>
+            <button type="button" id="stPasteImportBtn" class="secondary">Import Pasted Rows</button>
+          </div>
+        </details>
+      </div>
       <div class="subbox row" style="justify-content:space-between;">
         <div class="row">
           <input id="stSearchInput" placeholder="Search Roll No / QPID / Name / Course / Type" style="min-width:250px;" />
@@ -211,6 +260,15 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
         </div>
       </div>
       <div id="mcStudentsBox"><small>Open tab to load students...</small></div>
+    </div>
+    <div class="subpane hidden" data-pane="trash">
+      <div class="subbox row" style="justify-content:space-between;margin-bottom:8px;">
+        <span class="small fw-bold">
+          हटाया गया डेटा तुरंत सभी फ़ंक्शन से बाहर हो जाता है और 7 दिन बाद स्वतः स्थायी रूप से हट जाएगा। / Deleted data is immediately hidden from all functions and auto-deletes permanently after 7 days.
+        </span>
+        <button type="button" id="trRefreshBtn" class="secondary">Refresh Trash</button>
+      </div>
+      <div id="mcTrashBox"><small>Open tab to load Recycle Bin...</small></div>
     </div>
   `;
 
@@ -313,7 +371,9 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
       try {
         const wb = XLSX.read(new Uint8Array(ev.target.result), { type: "array" });
         const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]);
-        const res = await uploadCentreStatementRows(rows, username);
+        const selType = container.querySelector("#mcStmtType")?.value || "AUTO";
+        const forcedType = selType === "AUTO" ? "" : selType;
+        const res = await uploadCentreStatementRows(rows, username, forcedType);
         statusEl.textContent = `Added ${res.added}, Filled ${res.filledBlanks}, Skipped ${res.skipped} (Total: ${res.totalAfter})`;
         container.querySelector("#mcStmtFile").value = "";
         await loadQpidMetaMap();
@@ -336,12 +396,17 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
 
       const box = container.querySelector("#mcStudentsBox");
       if (!data.rows.length) { box.innerHTML = "<small>No matching students.</small>"; return; }
-      box.innerHTML = `<table><thead><tr><th>Course</th><th>QPID / Paper Code</th><th>Roll No</th><th>Sem</th><th>Student Name</th><th>Subject Name</th><th>Type</th></tr></thead><tbody>${
+      box.innerHTML = `<table><thead><tr><th><input type="checkbox" id="stSelectAll" /></th><th>Course</th><th>QPID / Paper Code</th><th>Roll No</th><th>Sem</th><th>Student Name</th><th>Subject Name</th><th>Type</th></tr></thead><tbody>${
         data.rows.map((r) => `<tr>
+          <td><input type="checkbox" class="st-chk" data-key="${esc(r.recordKey)}" /></td>
           <td>${esc(r.course)}</td><td><b>${esc(r.paperCode)}</b></td><td>${esc(r.rollNo)}</td>
           <td>${esc(r.semester)}</td><td>${esc(r.studentName)}</td><td>${esc(r.subjectName)}</td><td>${esc(r.type)}</td>
         </tr>`).join("")
       }</tbody></table>`;
+      const selAll = box.querySelector("#stSelectAll");
+      selAll?.addEventListener("change", () => {
+        box.querySelectorAll(".st-chk").forEach((c) => { c.checked = selAll.checked; });
+      });
     } catch (e) { showErr(e); }
   }
 
@@ -358,6 +423,89 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     exportStudentsExcel(data.rows, "All");
   });
 
+  
+  container.querySelector("#stPasteImportBtn")?.addEventListener("click", async () => {
+    const rawTxt = (container.querySelector("#stPasteArea")?.value || "").trim();
+    if (!rawTxt) return showErr("Pehle Excel rows paste karein.");
+    const lines = rawTxt.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const rows = lines.map((line) => {
+      const cols = line.split(/\t|,/).map((c) => c.trim());
+      return {
+        "Roll No": cols[0] || "",
+        "Student Name": cols[1] || "",
+        "Course": cols[2] || "",
+        "Semester": cols[3] || "",
+        "Paper Code": cols[4] || "",
+        "Subject Name": cols[5] || "",
+        "Type": cols[6] || ""
+      };
+    });
+    const selType = container.querySelector("#stPasteType")?.value || "AUTO";
+    const res = await uploadCentreStatementRows(rows, username, selType === "AUTO" ? "" : selType);
+    container.querySelector("#stPasteArea").value = "";
+    showOk(`Pasted import: +${res.added}, Filled ${res.filledBlanks}, Skipped ${res.skipped}`);
+    await loadQpidMetaMap();
+    await loadStudentsTable();
+  });
+
+  container.querySelector("#stDelSelectedBtn")?.addEventListener("click", async () => {
+    const keys = [...container.querySelectorAll(".st-chk:checked")].map((c) => c.dataset.key).filter(Boolean);
+    if (!keys.length) return showErr("Pehle student rows select karein.");
+    if (!confirmBilingualDelete(`Selected students: ${keys.length}`)) return;
+    const moved = await deleteStudentsByFilterToTrash({ keys });
+    showOk(`${moved} student records moved to 7-day Recycle Bin.`);
+    await loadQpidMetaMap();
+    await loadStudentsTable();
+  });
+
+  container.querySelector("#stDelFilteredBtn")?.addEventListener("click", async () => {
+    const qpid = container.querySelector("#stDelQpid")?.value || "";
+    const course = container.querySelector("#stDelCourse")?.value || "";
+    const sem = container.querySelector("#stDelSem")?.value || "";
+    const examType = container.querySelector("#stDelType")?.value || "";
+    if (!qpid && !course && !sem && !examType) return showErr("Kam se kam ek filter bharein.");
+    if (!confirmBilingualDelete(`Filter: QPID=${qpid || "*"}, Course=${course || "*"}, Sem=${sem || "*"}, Type=${examType || "*"}`)) return;
+    const moved = await deleteStudentsByFilterToTrash({ qpid, course, sem, examType });
+    showOk(`${moved} filtered student records moved to 7-day Recycle Bin.`);
+    await loadQpidMetaMap();
+    await loadStudentsTable();
+  });
+
+  container.querySelector("#stClearAllBtn")?.addEventListener("click", async () => {
+    if (!confirmBilingualDelete("ALL student records will be moved to Recycle Bin.")) return;
+    const moved = await deleteStudentsByFilterToTrash({ clearAll: true });
+    showOk(`${moved} student records moved to 7-day Recycle Bin.`);
+    await loadQpidMetaMap();
+    await loadStudentsTable();
+  });
+
+  async function loadTrashTable() {
+    const box = container.querySelector("#mcTrashBox");
+    if (!box) return;
+    try {
+      const items = await listTrashItems("");
+      if (!items.length) { box.innerHTML = "<small>Recycle Bin is empty (7-day retention).</small>"; return; }
+      box.innerHTML = `<table><thead><tr><th>Section</th><th>Record</th><th>Deleted At</th><th>Auto-Delete (7d)</th><th>Action</th></tr></thead><tbody>${
+        items.map((it) => {
+          const label = it.data?.["Roll No"] || it.data?.Name || it.data?.roomName || it.data?.["Paper Code"] || it.id;
+          return `<tr>
+            <td><b>${esc(it.section)}</b></td><td>${esc(label)}</td>
+            <td>${esc(String(it.deletedAt || "").slice(0, 16).replace("T", " "))}</td>
+            <td>${esc(String(it.expiresAt || "").slice(0, 10))}</td>
+            <td><button type="button" class="secondary" data-restore-sec="${esc(it.section)}" data-restore-key="${esc(it.trashKey)}">Restore</button></td>
+          </tr>`;
+        }).join("")
+      }</tbody></table>`;
+      box.querySelectorAll("[data-restore-key]").forEach((btn) => btn.addEventListener("click", async () => {
+        await restoreTrashItem(btn.dataset.restoreSec, btn.dataset.restoreKey);
+        showOk("Record restored.");
+        await loadTrashTable();
+        await loadQpidMetaMap();
+      }));
+    } catch (e) { showErr(e); }
+  }
+  container.querySelector("#trRefreshBtn")?.addEventListener("click", loadTrashTable);
+
   container.querySelectorAll(".subtab").forEach((btn) => {
     btn.addEventListener("click", async () => {
       container.querySelectorAll(".subtab").forEach((b) => b.classList.remove("active"));
@@ -365,6 +513,7 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
       const sub = btn.dataset.sub;
       container.querySelectorAll(".subpane").forEach((p) => p.classList.toggle("hidden", p.dataset.pane !== sub));
       if (sub === "students") await loadStudentsTable();
+      if (sub === "trash") await loadTrashTable();
     });
   });
 
@@ -388,8 +537,8 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
       container.querySelector("#mcStaffSubmitBtn").textContent = "Update Staff";
     }));
     listEl.querySelectorAll("[data-ds]").forEach((btn) => btn.addEventListener("click", async () => {
-      if (!confirm("Delete staff?")) return;
-      await deleteStaff(btn.dataset.ds);
+      if (!confirmBilingualDelete()) return;
+      await deleteStaffToTrash([btn.dataset.ds]);
       showOk("Staff deleted.");
     }));
   }
@@ -464,7 +613,8 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
       schSubEl.value = s.Subject || s.subject || s["Subject Name"] || stMeta.subject || "";
     }));
     el.querySelectorAll("[data-dsch]").forEach((btn) => btn.addEventListener("click", async () => {
-      await deleteScheduleItem(btn.dataset.dsch);
+      if (!confirmBilingualDelete()) return;
+      await deleteScheduleToTrash([btn.dataset.dsch]);
       showOk("Schedule deleted.");
     }));
   }
@@ -560,6 +710,7 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
   });
 
   bindFrameSubscriptions();
+  purgeExpiredTrash().catch(() => 0);
   loadQpidMetaMap();
 
   const api = {
