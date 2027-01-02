@@ -1,4 +1,4 @@
-import { ref, get } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { ref, get, onValue } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { rtdb } from "../config/firebase-config.js";
 
 function esc(v) {
@@ -117,6 +117,9 @@ export function mountStrengthModule(container, ctx = {}) {
   const rangeStorageKey = `mdu_cons_range_${centreCode}_${userKey}`;
 
   let cachedReport = null;
+  let destroyed = false;
+  let genTimer = null;
+  const unsubs = [];
 
   container.innerHTML = `
     <style>
@@ -197,17 +200,44 @@ export function mountStrengthModule(container, ctx = {}) {
     if (!toEl.value) toEl.value = "2026-12-26";
   }
 
+  function mergeSchedules(examRaw, schedRaw) {
+    const e1 = examRaw ? extractScheduleEntries(examRaw, userKey) : [];
+    const e2 = schedRaw ? extractScheduleEntries(schedRaw, userKey) : [];
+    let merged = [...e1, ...e2];
+    if (!merged.length) {
+      const f1 = examRaw ? extractScheduleEntries(examRaw, "") : [];
+      const f2 = schedRaw ? extractScheduleEntries(schedRaw, "") : [];
+      merged = [...f1, ...f2];
+    }
+    const map = new Map();
+    merged.forEach((item) => {
+      const key = `${item.date}||${item.shift}||${item.code}`;
+      const prev = map.get(key);
+      map.set(key, {
+        ...(prev || {}),
+        ...item,
+        course: item.course || prev?.course || "",
+        subject: item.subject || prev?.subject || ""
+      });
+    });
+    return [...map.values()];
+  }
+
   async function readScheduleAndStudents() {
-    const [schedSnap, stSnap, stMasterSnap, cutListSnap, memoSnap] = await Promise.all([
+    const [examSnap, schedSnap, stSnap, stMasterSnap, cutListSnap, memoSnap, seatingSnap] = await Promise.all([
       get(ref(rtdb, `centers/${centreCode}/examSchedule`)).catch(() => null),
+      get(ref(rtdb, `centers/${centreCode}/schedule`)).catch(() => null),
       get(ref(rtdb, `centers/${centreCode}/students`)).catch(() => null),
       get(ref(rtdb, `centers/${centreCode}/studentMaster`)).catch(() => null),
       get(ref(rtdb, `centers/${centreCode}/cutList`)).catch(() => null),
-      get(ref(rtdb, `centers/${centreCode}/memoStates`)).catch(() => null)
+      get(ref(rtdb, `centers/${centreCode}/memoStates`)).catch(() => null),
+      get(ref(rtdb, `centers/${centreCode}/seatings`)).catch(() => null)
     ]);
 
-    let schedules = schedSnap?.exists() ? extractScheduleEntries(schedSnap.val(), userKey) : [];
-    if (!schedules.length && schedSnap?.exists()) schedules = extractScheduleEntries(schedSnap.val(), "");
+    const schedules = mergeSchedules(
+      examSnap?.exists() ? examSnap.val() : null,
+      schedSnap?.exists() ? schedSnap.val() : null
+    );
 
     let studentRows = [];
     for (const snap of [stSnap, stMasterSnap, cutListSnap]) {
@@ -251,7 +281,38 @@ export function mountStrengthModule(container, ctx = {}) {
       });
     }
 
-    return { schedules, studentsByCode, memoCounts };
+    const seatingCounts = {};
+    if (seatingSnap?.exists()) {
+      const walkSeat = (node, frameDate = "", frameShift = "") => {
+        if (!node || typeof node !== "object") return;
+        const m = String(frameDate).match(/^(\d{4}-\d{2}-\d{2})_(morning|evening)$/i);
+        if (m) {
+          frameDate = m[1];
+          frameShift = normShift(m[2]);
+        }
+        if (Array.isArray(node.records)) {
+          node.records.forEach((r) => {
+            const c = normCode(r?.code ?? r?.paperCode ?? r?.PaperCode ?? "");
+            const dt = normDateISO(r?.date ?? r?.examDate ?? frameDate);
+            const sh = normShift(r?.shift ?? frameShift);
+            if (dt && c) {
+              const k = `${dt}||${sh}||${c}`;
+              seatingCounts[k] = (seatingCounts[k] || 0) + 1;
+            }
+          });
+          return;
+        }
+        Object.entries(node).forEach(([k, v]) => {
+          if (v && typeof v === "object") {
+            const km = String(k).match(/^(\d{4}-\d{2}-\d{2})_(morning|evening)$/i);
+            walkSeat(v, km ? km[1] : frameDate, km ? normShift(km[2]) : frameShift);
+          }
+        });
+      };
+      walkSeat(seatingSnap.val());
+    }
+
+    return { schedules, studentsByCode, memoCounts, seatingCounts };
   }
 
   async function generateStatement() {
@@ -264,7 +325,7 @@ export function mountStrengthModule(container, ctx = {}) {
     setErr("");
     areaEl.innerHTML = `<div class="small" style="text-align:center;padding:14px;">Loading schedule &amp; student strength...</div>`;
 
-    const { schedules, studentsByCode, memoCounts } = await readScheduleAndStudents();
+    const { schedules, studentsByCode, memoCounts, seatingCounts } = await readScheduleAndStudents();
     const dateShiftMap = {};
 
     schedules.forEach((sc) => {
@@ -292,7 +353,8 @@ export function mountStrengthModule(container, ctx = {}) {
           dateShiftMap[dsKey].shiftTotal += count;
         });
       } else {
-        const fbCount = memoCounts[`${sc.date}||${sc.shift}||${sc.code}`] || 0;
+        const key3 = `${sc.date}||${sc.shift}||${sc.code}`;
+        const fbCount = memoCounts[key3] || seatingCounts[key3] || 0;
         dateShiftMap[dsKey].items.push({
           course: sc.course || "-",
           sem: "-",
@@ -409,10 +471,29 @@ export function mountStrengthModule(container, ctx = {}) {
     w.document.close();
   });
 
+  const scheduleLiveRefresh = () => {
+    if (destroyed) return;
+    clearTimeout(genTimer);
+    genTimer = setTimeout(() => {
+      if (!destroyed) generateStatement().catch(() => {});
+    }, 250);
+  };
+
+  ["examSchedule", "schedule", "students", "studentMaster", "cutList", "memoStates", "seatings"].forEach((sec) => {
+    const off = onValue(ref(rtdb, `centers/${centreCode}/${sec}`), () => {
+      scheduleLiveRefresh();
+    });
+    unsubs.push(off);
+  });
+
   restoreRangeLocal();
   generateStatement().catch(() => {});
 
-  return () => {};
+  return () => {
+    destroyed = true;
+    clearTimeout(genTimer);
+    unsubs.forEach((fn) => fn?.());
+  };
 }
 
 export const mountConsolidatedModule = mountStrengthModule;
