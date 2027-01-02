@@ -340,7 +340,7 @@ function isTrashExpired(item) {
 
 export async function purgeExpiredTrash(section = "") {
   const code = await getMyCentreCode();
-  const sections = section ? [section] : ["students", "staff", "rooms", "schedule"];
+  const sections = section ? [section] : ["students", "staff", "rooms", "schedule", "examSchedule"];
   let purged = 0;
   for (const sec of sections) {
     const snap = await get(ref(rtdb, `centers/${code}/trash/${sec}`)).catch(() => null);
@@ -386,7 +386,7 @@ export async function moveRecordsToTrash(section, recordsMap = {}, reason = "") 
 export async function listTrashItems(section = "") {
   await purgeExpiredTrash(section).catch(() => 0);
   const code = await getMyCentreCode();
-  const sections = section ? [section] : ["students", "staff", "rooms", "schedule"];
+  const sections = section ? [section] : ["students", "staff", "rooms", "schedule", "examSchedule"];
   const items = [];
   for (const sec of sections) {
     const snap = await get(ref(rtdb, `centers/${code}/trash/${sec}`)).catch(() => null);
@@ -414,8 +414,11 @@ export async function restoreTrashItem(section, trashKey) {
   const snap = await get(ref(rtdb, `centers/${code}/trash/${section}/${trashKey}`)).catch(() => null);
   if (!snap?.exists()) throw new Error("Trash record not found / रिकॉर्ड नहीं मिला।");
   const entry = snap.val();
+  const rawData = { ...(entry.data || {}) };
+  const targetNode = rawData._sourceNode || section;
+  delete rawData._sourceNode;
   const targetId = String(entry.id || trashKey).replace(/[.#$/\[\]]/g, "_");
-  await set(ref(rtdb, `centers/${code}/${section}/${targetId}`), entry.data || {});
+  await set(ref(rtdb, `centers/${code}/${targetNode}/${targetId}`), rawData);
   await remove(ref(rtdb, `centers/${code}/trash/${section}/${trashKey}`));
   return targetId;
 }
@@ -440,10 +443,23 @@ export async function deleteScheduleToTrash(ids = []) {
   const sAll = sSnap?.exists() ? sSnap.val() || {} : {};
   const eAll = eSnap?.exists() ? eSnap.val() || {} : {};
   const sMap = {}, eMap = {};
-  for (const id of ids) {
-    if (sAll[id]) sMap[id] = sAll[id];
-    if (eAll[id]) eMap[id] = eAll[id];
+  const idSet = new Set((ids || []).map((x) => String(x || "").trim()).filter(Boolean));
+
+  for (const [k, v] of Object.entries(sAll)) {
+    if (idSet.has(k)) sMap[k] = { ...(v || {}), _sourceNode: "schedule" };
   }
+  for (const [k, v] of Object.entries(eAll)) {
+    if (idSet.has(k)) eMap[k] = { ...(v || {}), _sourceNode: "examSchedule" };
+  }
+
+  // Fallback: if id was only in merged view without exact key match, match by Paper Code + Date + Shift
+  if (!Object.keys(sMap).length && !Object.keys(eMap).length && idSet.size) {
+    for (const rawId of idSet) {
+      if (sAll[rawId]) sMap[rawId] = { ...(sAll[rawId] || {}), _sourceNode: "schedule" };
+      if (eAll[rawId]) eMap[rawId] = { ...(eAll[rawId] || {}), _sourceNode: "examSchedule" };
+    }
+  }
+
   const c1 = await moveRecordsToTrash("schedule", sMap, "manual_delete");
   const c2 = await moveRecordsToTrash("examSchedule", eMap, "manual_delete");
   return c1 + c2;
