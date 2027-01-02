@@ -601,7 +601,7 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     });
   });
 
-  container.querySelector("#stSearchInput").addEventListener( (e) => { stQuery = e.target.value; stPage = 1; loadStudentsTable(); });
+  container.querySelector("#stSearchInput").addEventListener("input", (e) => { stQuery = e.target.value; stPage = 1; loadStudentsTable(); });
   container.querySelector("#stPageSizeSelect").addEventListener("change", (e) => { stPageSize = e.target.value; stPage = 1; loadStudentsTable(); });
   container.querySelector("#stPrevBtn").addEventListener("click", () => { if (stPage > 1) { stPage--; loadStudentsTable(); } });
   container.querySelector("#stNextBtn").addEventListener("click", () => { stPage++; loadStudentsTable(); });
