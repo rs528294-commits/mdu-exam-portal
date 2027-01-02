@@ -246,35 +246,41 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
 
     <div class="subpane hidden" data-pane="students">
       <div class="subbox" style="margin-bottom:8px;">
-        <div class="row" style="flex-wrap:wrap;gap:6px;margin-bottom:6px;">
-          <select id="stDelCourse" style="min-width:190px;"><option value="">All Courses (Slicer)</option></select>
-          <select id="stDelSem" style="min-width:105px;"><option value="">All Sem</option></select>
-          <select id="stDelQpid" style="min-width:155px;"><option value="">All QPID / Code</option></select>
-          <select id="stDelType">
-            <option value="">All Types</option>
-            <option value="Regular">Regular</option>
-            <option value="Reappear">Reappear</option>
-          </select>
-          <button type="button" id="stDelFilteredBtn" class="warn">Delete Filtered</button>
-          <button type="button" id="stDelSelectedBtn" class="warn">Delete Selected</button>
-          <button type="button" id="stClearAllBtn" class="warn">Clear All Students</button>
-        </div>
         <details>
-          <summary class="small fw-bold" style="cursor:pointer;">Paste Excel Table Rows (TSV / Copy-Paste)</summary>
-          <textarea id="stPasteArea" rows="3" placeholder="Paste Excel rows here (Roll No, Student Name, Course, Sem, Paper Code, Subject, Type)..." style="width:100%;margin-top:6px;"></textarea>
-          <div class="row" style="margin-top:6px;">
-            <select id="stPasteType">
-              <option value="AUTO">Auto Type</option>
-              <option value="Regular">Regular</option>
-              <option value="Reappear">Reappear</option>
-            </select>
-            <button type="button" id="stPasteImportBtn" class="secondary">Import Pasted Rows</button>
+          <summary class="small fw-bold" style="cursor:pointer;">Paste Excel Table (Copy-Paste Full Table / Single Row)</summary>
+          <div style="overflow:auto;margin-top:6px;border:1px solid #cbd5e1;border-radius:6px;background:#f8fafc;">
+            <table style="width:100%;font-size:11.5px;border-collapse:collapse;">
+              <thead>
+                <tr style="background:#1e293b;color:#fff;">
+                  <th>Col 1: Roll No</th>
+                  <th>Col 2: Student Name</th>
+                  <th>Col 3: Course</th>
+                  <th>Col 4: Sem</th>
+                  <th>Col 5: Paper Code</th>
+                  <th>Col 6: Subject Name</th>
+                  <th>Col 7: Type (Regular/Reappear)</th>
+                </tr>
+              </thead>
+            </table>
+          </div>
+          <textarea id="stPasteArea" rows="4" placeholder="Excel se seedha table ya row copy karke yahan Ctrl+V karein..." style="width:100%;margin-top:4px;font-family:monospace;font-size:12px;"></textarea>
+          <div class="row" style="margin-top:6px;justify-content:space-between;">
+            <div class="row">
+              <select id="stPasteType">
+                <option value="AUTO">Auto Type</option>
+                <option value="Regular">Force Regular</option>
+                <option value="Reappear">Force Reappear</option>
+              </select>
+              <button type="button" id="stPasteImportBtn" class="secondary">Import / Update Pasted Data</button>
+            </div>
+            <span class="small" style="color:#475569;">Existing Roll+QPID par badle hue fields overwrite honge.</span>
           </div>
         </details>
       </div>
-      <div class="subbox row" style="justify-content:space-between;">
-        <div class="row">
-          <input id="stSearchInput" placeholder="Search Roll No / QPID / Name / Course / Type" style="min-width:250px;" />
+
+      <div class="subbox row" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+        <div class="row" style="flex-wrap:wrap;gap:6px;">
+          <input id="stSearchInput" placeholder="Search Roll No / QPID / Name / Course" style="min-width:220px;" />
           <label class="small fw-bold">Per Page:
             <select id="stPageSizeSelect">
               <option value="30">30</option>
@@ -285,15 +291,32 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
               <option value="ALL">All</option>
             </select>
           </label>
+          <span id="stLiveFilterBadge" class="badge badge-base">Total: 0</span>
+        </div>
+        <div class="row" style="flex-wrap:wrap;gap:6px;">
           <button type="button" id="stExportFilteredBtn" class="secondary">Export Filtered (.xlsx)</button>
           <button type="button" id="stExportAllBtn" class="ghost">Export All (.xlsx)</button>
-        </div>
-        <div class="row">
           <button type="button" class="ghost" id="stPrevBtn">◀ Prev</button>
           <span id="stPageInfo" class="small fw-bold">Page 1 / 1</span>
           <button type="button" class="ghost" id="stNextBtn">Next ▶</button>
         </div>
       </div>
+
+      <div class="subbox row" style="justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:8px;background:#fff7ed;border-color:#fdba74;">
+        <div class="row" style="flex-wrap:wrap;gap:6px;">
+          <span class="small fw-bold">Action Bar (Filter / Delete):</span>
+          <select id="stDelCourse" style="min-width:165px;"><option value="">All Courses</option></select>
+          <select id="stDelSem" style="min-width:85px;"><option value="">All Sem</option></select>
+          <select id="stDelQpid" style="min-width:125px;"><option value="">All QPID</option></select>
+          <select id="stDelType"><option value="">All Types</option><option value="Regular">Regular</option><option value="Reappear">Reappear</option></select>
+        </div>
+        <div class="row" style="flex-wrap:wrap;gap:6px;">
+          <button type="button" id="stDelFilteredBtn" class="warn">Delete Filtered</button>
+          <button type="button" id="stDelSelectedBtn" class="warn">Delete Selected</button>
+          <button type="button" id="stClearAllBtn" class="warn">Clear All Students</button>
+        </div>
+      </div>
+
       <div id="mcStudentsBox"><small>Open tab to load students...</small></div>
     </div>
     <div class="subpane hidden" data-pane="trash">
@@ -420,17 +443,18 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
 
   async function loadStudentsTable() {
     try {
-      const data = await getStudentsPage({ page: stPage, pageSize: stPageSize, query: stQuery });
+      const hasColFilter = Object.values(stColFilters).some((v) => String(v || "").trim() !== "");
+      const isFiltering = Boolean(String(stQuery || "").trim() || hasColFilter);
+      const effectivePageSize = isFiltering ? "ALL" : stPageSize;
+      const effectivePage = isFiltering ? 1 : stPage;
+
+      const data = await getStudentsPage({ page: effectivePage, pageSize: effectivePageSize, query: stQuery });
       if (destroyed) return;
       const fullMeta = await getStudentsPage({ page: 1, pageSize: "ALL", query: "" }).catch(() => null);
       if (fullMeta?.rows?.length) syncSlicerDropdowns(fullMeta.rows);
       if (destroyed) return;
-      stPage = data.page;
+      stPage = isFiltering ? 1 : data.page;
       if (data.totalAll > 0) onCounts?.({ students: data.totalAll });
-      container.querySelector("#stPageInfo").textContent =
-        `Page ${data.page} / ${data.totalPages} (${data.startIndex}-${data.endIndex} of ${data.totalFiltered})`;
-      container.querySelector("#stPrevBtn").disabled = data.page <= 1;
-      container.querySelector("#stNextBtn").disabled = data.page >= data.totalPages;
 
       const box = container.querySelector("#mcStudentsBox");
       let rowsView = [...(data.rows || [])];
@@ -452,6 +476,23 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
           return rv.toLowerCase().includes(fv.toLowerCase());
         })
       );
+
+      const liveBadge = container.querySelector("#stLiveFilterBadge");
+      if (liveBadge) {
+        liveBadge.textContent = isFiltering
+          ? `Filtered: ${rowsView.length} / ${data.totalAll}`
+          : `Total: ${data.totalAll}`;
+      }
+      if (isFiltering) {
+        container.querySelector("#stPageInfo").textContent = `Showing ALL ${rowsView.length} matching records`;
+        container.querySelector("#stPrevBtn").disabled = true;
+        container.querySelector("#stNextBtn").disabled = true;
+      } else {
+        container.querySelector("#stPageInfo").textContent =
+          `Page ${data.page} / ${data.totalPages} (${data.startIndex}-${data.endIndex} of ${data.totalFiltered})`;
+        container.querySelector("#stPrevBtn").disabled = data.page <= 1;
+        container.querySelector("#stNextBtn").disabled = data.page >= data.totalPages;
+      }
 
       // Optional sorting only when user explicitly selects a header sort
       if (stSortField) {
