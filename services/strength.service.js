@@ -61,9 +61,17 @@ export function buildConsolidatedStrength({ scheduleRaw, studentsRaw, fromDate =
 }
 
 export function subscribeStrengthSources(callback) {
-  let scheduleRaw = null, studentsRaw = null;
-  const emit = () => callback({ scheduleRaw, studentsRaw });
-  const u1 = subscribeCenterSection("examSchedule", (r) => { scheduleRaw = r || null; emit(); });
-  const u2 = subscribeCenterSection("students", (r) => { studentsRaw = r || null; emit(); });
-  return () => { u1?.(); u2?.(); };
+  let examRaw = null, schedRaw = null, studentsRaw = null, seatingsRaw = null;
+  const emit = () => {
+    const scheduleRaw = { ...(schedRaw || {}), ...(examRaw || {}) };
+    callback({ scheduleRaw, studentsRaw, seatingsRaw });
+  };
+  const u1 = subscribeCenterSection("examSchedule", (r) => { examRaw = r || null; emit(); });
+  const u2 = subscribeCenterSection("schedule", (r) => { schedRaw = r || null; emit(); });
+  const u3 = subscribeCenterSection("students", (r) => { studentsRaw = r || null; emit(); });
+  const u4 = subscribeCenterSection("seatings", (r) => { seatingsRaw = r || null; emit(); });
+  return () => { u1?.(); u2?.(); u3?.(); u4?.(); };
 }
+```[cite: 17]
+
+Ise `services/strength.service.js` mein paste karke save kar lein aur `Ctrl + Shift + R` se refresh karke `02-01-2027` ka statement check karein.
