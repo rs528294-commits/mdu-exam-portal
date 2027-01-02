@@ -538,8 +538,31 @@ export async function uploadCentreStatementRows(rows, username = "", forcedExamT
     if (!rollNo || !codeTokens.length) { skipped++; continue; }
 
     for (const pCode of codeTokens) {
-      const key = `${normUser(user)}_${rollNo}_${pCode}_${type.toLowerCase()}`.replace(/[^a-z0-9_-]/gi, "_");
-      const prev = existing[key];
+      // Check if an entry already exists for this rollNo + pCode (even with old key format or opposite Type)
+      let matchKey = "";
+      let prev = null;
+      const preferredKey = `${normUser(user)}_${rollNo}_${pCode}`.replace(/[^a-z0-9_-]/gi, "_");
+      const typedKey = `${normUser(user)}_${rollNo}_${pCode}_${type.toLowerCase()}`.replace(/[^a-z0-9_-]/gi, "_");
+
+      if (existing[typedKey]) {
+        matchKey = typedKey;
+        prev = existing[typedKey];
+      } else if (existing[preferredKey]) {
+        matchKey = preferredKey;
+        prev = existing[preferredKey];
+      } else {
+        for (const [ek, ev] of Object.entries(existing)) {
+          if (!ev || typeof ev !== "object") continue;
+          const eRoll = String(ev["Roll No"] ?? ev.roll ?? "").trim();
+          const eCode = normalizeQpid(ev["Paper Code"] ?? ev.code ?? ev.paperCode ?? "");
+          if (eRoll === rollNo && eCode === pCode) {
+            matchKey = ek;
+            prev = ev;
+            break;
+          }
+        }
+      }
+
       if (!prev) {
         const entry = {
           Username: user,
@@ -557,20 +580,34 @@ export async function uploadCentreStatementRows(rows, username = "", forcedExamT
           "Subject Name": subjectName,
           subject: subjectName,
           Type: type,
-          type
+          type,
+          updatedAt: new Date().toISOString()
         };
-        await set(ref(rtdb, `centers/${code}/students/${key}`), entry);
-        existing[key] = entry;
+        await set(ref(rtdb, `centers/${code}/students/${typedKey}`), entry);
+        existing[typedKey] = entry;
         added++;
       } else {
+        // Smart Overwrite: update only fields that are non-empty in the new statement AND differ from old record
         const patch = {};
-        if (!prev.Course && course) patch.Course = patch.course = course;
-        if (!prev.Semester && semester) patch.Semester = patch.sem = semester;
-        if (!prev["Student Name"] && studentName) patch["Student Name"] = patch.name = studentName;
-        if (!prev["Subject Name"] && subjectName) patch["Subject Name"] = patch.subject = subjectName;
+        if (course && String(prev.Course ?? prev.course ?? "").trim() !== course) {
+          patch.Course = patch.course = course;
+        }
+        if (semester && String(prev.Semester ?? prev.sem ?? "").trim() !== semester) {
+          patch.Semester = patch.sem = semester;
+        }
+        if (studentName && String(prev["Student Name"] ?? prev.name ?? "").trim() !== studentName) {
+          patch["Student Name"] = patch.name = studentName;
+        }
+        if (subjectName && String(prev["Subject Name"] ?? prev.subject ?? "").trim() !== subjectName) {
+          patch["Subject Name"] = patch.subject = subjectName;
+        }
+        if (type && String(prev.Type ?? prev.type ?? "").trim().toLowerCase() !== type.toLowerCase()) {
+          patch.Type = patch.type = type;
+        }
         if (Object.keys(patch).length) {
-          await set(ref(rtdb, `centers/${code}/students/${key}`), { ...prev, ...patch });
-          existing[key] = { ...prev, ...patch };
+          patch.updatedAt = new Date().toISOString();
+          await set(ref(rtdb, `centers/${code}/students/${matchKey}`), { ...prev, ...patch });
+          existing[matchKey] = { ...prev, ...patch };
           filledBlanks++;
         } else {
           skipped++;
