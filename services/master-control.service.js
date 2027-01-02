@@ -356,12 +356,13 @@ export async function purgeExpiredTrash(section = "") {
   return purged;
 }
 
-export async function moveRecordsToTrash(section, recordsMap = {}, reason = "") {
+export async function moveRecordsToTrash(section, recordsMap = {}, reason = "", batchId = "") {
   const code = await getMyCentreCode();
   const user = String(getMyUsername() || "Pawan").trim();
   const now = new Date();
   const deletedAt = now.toISOString();
   const expiresAt = new Date(now.getTime() + TRASH_TTL_MS).toISOString();
+  const resolvedBatch = batchId || `${section}_${reason || "manual"}_${now.toISOString().slice(0, 16).replace(/[:T]/g, "-")}`;
   let moved = 0;
 
   for (const [recordId, data] of Object.entries(recordsMap || {})) {
@@ -371,6 +372,7 @@ export async function moveRecordsToTrash(section, recordsMap = {}, reason = "") 
     await set(ref(rtdb, `centers/${code}/trash/${section}/${trashKey}`), {
       id: recordId,
       section,
+      batchId: resolvedBatch,
       data,
       reason,
       deletedBy: user,
@@ -397,6 +399,8 @@ export async function listTrashItems(section = "") {
       items.push({
         trashKey,
         section: sec,
+        batchId: entry.batchId || `${sec}_${entry.reason || "manual"}_${String(entry.deletedAt || "").slice(0, 10)}`,
+        reason: entry.reason || "",
         id: entry.id || trashKey,
         data: entry.data || {},
         deletedAt: entry.deletedAt || "",
@@ -421,6 +425,55 @@ export async function restoreTrashItem(section, trashKey) {
   await set(ref(rtdb, `centers/${code}/${targetNode}/${targetId}`), rawData);
   await remove(ref(rtdb, `centers/${code}/trash/${section}/${trashKey}`));
   return targetId;
+}
+
+export async function restoreTrashBatch(section, batchId) {
+  const code = await getMyCentreCode();
+  const snap = await get(ref(rtdb, `centers/${code}/trash/${section}`)).catch(() => null);
+  if (!snap?.exists()) return 0;
+  const val = snap.val() || {};
+  let restored = 0;
+  for (const [trashKey, entry] of Object.entries(val)) {
+    if (!entry || isTrashExpired(entry)) continue;
+    const entryBatch = entry.batchId || `${section}_${entry.reason || "manual"}_${String(entry.deletedAt || "").slice(0, 10)}`;
+    if (entryBatch !== batchId) continue;
+    await restoreTrashItem(section, trashKey);
+    restored++;
+  }
+  return restored;
+}
+
+export async function cleanupDuplicateStudentsToTrash() {
+  const code = await getMyCentreCode();
+  const snap = await get(ref(rtdb, `centers/${code}/students`)).catch(() => null);
+  const all = snap?.exists() ? snap.val() || {} : {};
+  const seen = new Map();
+  const duplicates = {};
+
+  const entries = Object.entries(all).filter(([, r]) => r && typeof r === "object");
+  entries.sort((a, b) => {
+    const ta = Date.parse(a[1]?.updatedAt || 0) || 0;
+    const tb = Date.parse(b[1]?.updatedAt || 0) || 0;
+    return tb - ta;
+  });
+
+  for (const [k, r] of entries) {
+    const roll = String(r["Roll No"] ?? r.roll ?? "").trim();
+    const qpid = normalizeQpid(r["Paper Code"] ?? r.code ?? r.paperCode ?? "");
+    const typ = String(r.Type ?? r.type ?? "Regular").trim().toLowerCase();
+    if (!roll || !qpid) continue;
+    const dedupKey = `${roll}__${qpid}__${typ}`;
+    if (!seen.has(dedupKey)) {
+      seen.set(dedupKey, k);
+    } else {
+      duplicates[k] = r;
+    }
+  }
+
+  const count = Object.keys(duplicates).length;
+  if (!count) return 0;
+  const batchId = `students_duplicate_entry_${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}`;
+  return moveRecordsToTrash("students", duplicates, "duplicate_entry", batchId);
 }
 
 export async function deleteStaffToTrash(ids = []) {
@@ -450,14 +503,6 @@ export async function deleteScheduleToTrash(ids = []) {
   }
   for (const [k, v] of Object.entries(eAll)) {
     if (idSet.has(k)) eMap[k] = { ...(v || {}), _sourceNode: "examSchedule" };
-  }
-
-  // Fallback: if id was only in merged view without exact key match, match by Paper Code + Date + Shift
-  if (!Object.keys(sMap).length && !Object.keys(eMap).length && idSet.size) {
-    for (const rawId of idSet) {
-      if (sAll[rawId]) sMap[rawId] = { ...(sAll[rawId] || {}), _sourceNode: "schedule" };
-      if (eAll[rawId]) eMap[rawId] = { ...(eAll[rawId] || {}), _sourceNode: "examSchedule" };
-    }
   }
 
   const c1 = await moveRecordsToTrash("schedule", sMap, "manual_delete");
@@ -554,7 +599,6 @@ export async function uploadCentreStatementRows(rows, username = "", forcedExamT
     if (!rollNo || !codeTokens.length) { skipped++; continue; }
 
     for (const pCode of codeTokens) {
-      // Check if an entry already exists for this rollNo + pCode (even with old key format or opposite Type)
       let matchKey = "";
       let prev = null;
       const preferredKey = `${normUser(user)}_${rollNo}_${pCode}`.replace(/[^a-z0-9_-]/gi, "_");
@@ -603,23 +647,12 @@ export async function uploadCentreStatementRows(rows, username = "", forcedExamT
         existing[typedKey] = entry;
         added++;
       } else {
-        // Smart Overwrite: update only fields that are non-empty in the new statement AND differ from old record
         const patch = {};
-        if (course && String(prev.Course ?? prev.course ?? "").trim() !== course) {
-          patch.Course = patch.course = course;
-        }
-        if (semester && String(prev.Semester ?? prev.sem ?? "").trim() !== semester) {
-          patch.Semester = patch.sem = semester;
-        }
-        if (studentName && String(prev["Student Name"] ?? prev.name ?? "").trim() !== studentName) {
-          patch["Student Name"] = patch.name = studentName;
-        }
-        if (subjectName && String(prev["Subject Name"] ?? prev.subject ?? "").trim() !== subjectName) {
-          patch["Subject Name"] = patch.subject = subjectName;
-        }
-        if (type && String(prev.Type ?? prev.type ?? "").trim().toLowerCase() !== type.toLowerCase()) {
-          patch.Type = patch.type = type;
-        }
+        if (course && String(prev.Course ?? prev.course ?? "").trim() !== course) patch.Course = patch.course = course;
+        if (semester && String(prev.Semester ?? prev.sem ?? "").trim() !== semester) patch.Semester = patch.sem = semester;
+        if (studentName && String(prev["Student Name"] ?? prev.name ?? "").trim() !== studentName) patch["Student Name"] = patch.name = studentName;
+        if (subjectName && String(prev["Subject Name"] ?? prev.subject ?? "").trim() !== subjectName) patch["Subject Name"] = patch.subject = subjectName;
+        if (type && String(prev.Type ?? prev.type ?? "").trim().toLowerCase() !== type.toLowerCase()) patch.Type = patch.type = type;
         if (Object.keys(patch).length) {
           patch.updatedAt = new Date().toISOString();
           await set(ref(rtdb, `centers/${code}/students/${matchKey}`), { ...prev, ...patch });
@@ -689,19 +722,37 @@ export async function getStudentsPage({ page = 1, pageSize = "50", query = "" } 
   const snap = await get(ref(rtdb, `centers/${code}/students`)).catch(() => null);
   const rawList = snap?.exists() ? Object.entries(snap.val() || {}).map(([k, v]) => ({ ...(v || {}), _key: k })) : [];
 
-  const allRows = rawList
+  const dedupMap = new Map();
+  rawList
     .filter((r) => r && typeof r === "object")
-    .map((r) => ({
-      recordKey: r._key || "",
-      course: String(r.Course ?? r.course ?? "").trim(),
-      paperCode: normalizeQpid(r["Paper Code"] ?? r.code ?? r.paperCode ?? ""),
-      rollNo: String(r["Roll No"] ?? r.roll ?? "").trim(),
-      semester: String(r.Semester ?? r.sem ?? "").trim(),
-      studentName: String(r["Student Name"] ?? r.name ?? "").trim(),
-      subjectName: String(r["Subject Name"] ?? r.subject ?? "").trim(),
-      type: String(r.Type ?? r.type ?? "Regular").trim()
-    }))
-    .filter((r) => r.rollNo && r.paperCode);
+    .forEach((r) => {
+      const course = String(r.Course ?? r.course ?? "").trim();
+      const paperCode = normalizeQpid(r["Paper Code"] ?? r.code ?? r.paperCode ?? "");
+      const rollNo = String(r["Roll No"] ?? r.roll ?? "").trim();
+      const semester = String(r.Semester ?? r.sem ?? "").trim();
+      const studentName = String(r["Student Name"] ?? r.name ?? "").trim();
+      const subjectName = String(r["Subject Name"] ?? r.subject ?? "").trim();
+      const type = String(r.Type ?? r.type ?? "Regular").trim();
+      if (!rollNo || !paperCode) return;
+
+      const rowObj = {
+        recordKey: r._key || "",
+        course,
+        paperCode,
+        rollNo,
+        semester,
+        studentName,
+        subjectName,
+        type,
+        _updatedAt: Date.parse(r.updatedAt || 0) || 0
+      };
+      const k = `${rollNo}__${paperCode}__${type.toLowerCase()}`;
+      const prev = dedupMap.get(k);
+      if (!prev || rowObj._updatedAt >= prev._updatedAt) {
+        dedupMap.set(k, rowObj);
+      }
+    });
+  const allRows = Array.from(dedupMap.values());
 
   const q = String(query || "").trim().toLowerCase();
   const filtered = q
