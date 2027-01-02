@@ -33,6 +33,28 @@ function confirmBilingualDelete(extraNote = "") {
   return confirm(extraNote ? `${TRASH_CONFIRM_MSG}\n\n${extraNote}` : TRASH_CONFIRM_MSG);
 }
 
+
+  function syncSlicerDropdowns(allRows = []) {
+    const courses = [...new Set(allRows.map((r) => String(r.course || "").trim()).filter(Boolean))].sort();
+    const sems = [...new Set(allRows.map((r) => String(r.semester || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    const qpids = [...new Set(allRows.map((r) => normalizeQpid(r.paperCode)).filter(Boolean))].sort();
+    const types = [...new Set(allRows.map((r) => String(r.type || "").trim()).filter(Boolean))].sort();
+    stSlicerOptions = { courses, sems, qpids, types };
+
+    const fillSelect = (selId, placeholder, values, currentVal) => {
+      const sel = container.querySelector(selId);
+      if (!sel) return;
+      sel.innerHTML = `<option value="">${placeholder}</option>` + values.map((v) => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
+      if (currentVal && values.includes(currentVal)) sel.value = currentVal;
+      else sel.value = "";
+    };
+
+    fillSelect("#stDelCourse", "All Courses (Slicer)", courses, stColFilters.course);
+    fillSelect("#stDelSem", "All Sem", sems, stColFilters.semester);
+    fillSelect("#stDelQpid", "All QPID / Code", qpids, stColFilters.paperCode);
+    fillSelect("#stDelType", "All Types", types.length ? types : ["Regular", "Reappear"], stColFilters.type);
+  }
+
 function esc(v) {
   return String(v ?? "")
     .replace(/&/g, "&amp;")
@@ -128,6 +150,7 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     subjectName: "",
     type: ""
   };
+  let stSlicerOptions = { courses: [], sems: [], qpids: [], types: [] };
 
   let unsubRooms = null;
   let unsubStaff = null;
@@ -223,9 +246,9 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     <div class="subpane hidden" data-pane="students">
       <div class="subbox" style="margin-bottom:8px;">
         <div class="row" style="flex-wrap:wrap;gap:6px;margin-bottom:6px;">
-          <input id="stDelQpid" placeholder="Filter QPID to Delete" style="width:155px;" />
-          <input id="stDelCourse" placeholder="Filter Course to Delete" style="width:185px;" />
-          <input id="stDelSem" placeholder="Sem" style="width:70px;" />
+          <select id="stDelCourse" style="min-width:190px;"><option value="">All Courses (Slicer)</option></select>
+          <select id="stDelSem" style="min-width:105px;"><option value="">All Sem</option></select>
+          <select id="stDelQpid" style="min-width:155px;"><option value="">All QPID / Code</option></select>
           <select id="stDelType">
             <option value="">All Types</option>
             <option value="Regular">Regular</option>
@@ -398,6 +421,9 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     try {
       const data = await getStudentsPage({ page: stPage, pageSize: stPageSize, query: stQuery });
       if (destroyed) return;
+      const fullMeta = await getStudentsPage({ page: 1, pageSize: "ALL", query: "" }).catch(() => null);
+      if (fullMeta?.rows?.length) syncSlicerDropdowns(fullMeta.rows);
+      if (destroyed) return;
       stPage = data.page;
       if (data.totalAll > 0) onCounts?.({ students: data.totalAll });
       container.querySelector("#stPageInfo").textContent =
@@ -408,13 +434,21 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
       const box = container.querySelector("#mcStudentsBox");
       let rowsView = [...(data.rows || [])];
 
-      // Column-level filters (client-side on current loaded page/set)
+      // Column-level filters (exact slicer match for course/semester/paperCode/type when chosen from slicer, else includes)
       const colKeys = ["course", "paperCode", "rollNo", "semester", "studentName", "subjectName", "type"];
+      const exactCols = new Set(["course", "paperCode", "semester"]);
       rowsView = rowsView.filter((r) =>
         colKeys.every((k) => {
-          const fv = String(stColFilters[k] || "").trim().toLowerCase();
+          const fv = String(stColFilters[k] || "").trim();
           if (!fv) return true;
-          return String(r[k] || "").toLowerCase().includes(fv);
+          const rv = String(r[k] || "").trim();
+          if (k === "paperCode" && stSlicerOptions.qpids.includes(fv)) {
+            return normalizeQpid(rv) === normalizeQpid(fv);
+          }
+          if (exactCols.has(k) && (stSlicerOptions.courses.includes(fv) || stSlicerOptions.sems.includes(fv))) {
+            return rv.toLowerCase() === fv.toLowerCase();
+          }
+          return rv.toLowerCase().includes(fv.toLowerCase());
         })
       );
 
@@ -448,13 +482,38 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
         ["type", "Type"]
       ];
 
+      const buildHeaderFilterControl = (field) => {
+        if (field === "course") {
+          return `<select class="st-col-slicer" data-col="course" style="width:100%;margin-top:4px;padding:2px 4px;font-size:11px;"><option value="">All Courses</option>${
+            stSlicerOptions.courses.map((v) => `<option value="${esc(v)}" ${stColFilters.course === v ? "selected" : ""}>${esc(v)}</option>`).join("")
+          }</select>`;
+        }
+        if (field === "semester") {
+          return `<select class="st-col-slicer" data-col="semester" style="width:100%;margin-top:4px;padding:2px 4px;font-size:11px;"><option value="">All Sem</option>${
+            stSlicerOptions.sems.map((v) => `<option value="${esc(v)}" ${stColFilters.semester === v ? "selected" : ""}>${esc(v)}</option>`).join("")
+          }</select>`;
+        }
+        if (field === "paperCode") {
+          return `<select class="st-col-slicer" data-col="paperCode" style="width:100%;margin-top:4px;padding:2px 4px;font-size:11px;"><option value="">All QPID</option>${
+            stSlicerOptions.qpids.map((v) => `<option value="${esc(v)}" ${stColFilters.paperCode === v ? "selected" : ""}>${esc(v)}</option>`).join("")
+          }</select>`;
+        }
+        if (field === "type") {
+          const tOpts = stSlicerOptions.types.length ? stSlicerOptions.types : ["Regular", "Reappear"];
+          return `<select class="st-col-slicer" data-col="type" style="width:100%;margin-top:4px;padding:2px 4px;font-size:11px;"><option value="">All Types</option>${
+            tOpts.map((v) => `<option value="${esc(v)}" ${stColFilters.type === v ? "selected" : ""}>${esc(v)}</option>`).join("")
+          }</select>`;
+        }
+        return `<input type="text" class="st-col-filter" data-col="${field}" value="${esc(stColFilters[field] || "")}" placeholder="Filter..." style="width:100%;margin-top:4px;padding:2px 4px;font-size:11px;" />`;
+      };
+
       const headerCells = colsMeta.map(([field, label]) => `
         <th>
           <div style="display:flex;align-items:center;gap:4px;justify-content:space-between;">
             <span>${esc(label)}</span>
             <button type="button" class="ghost st-sort-btn" data-sort="${field}" style="padding:1px 5px;font-size:11px;" title="Sort Asc/Desc">${sortArrow(field)}</button>
           </div>
-          <input type="text" class="st-col-filter" data-col="${field}" value="${esc(stColFilters[field] || "")}" placeholder="Filter..." style="width:100%;margin-top:4px;padding:2px 4px;font-size:11px;" />
+          ${buildHeaderFilterControl(field)}
         </th>
       `).join("");
 
@@ -504,6 +563,13 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
           loadStudentsTable();
         });
       });
+      box.querySelectorAll(".st-col-slicer").forEach((sel) => {
+        sel.addEventListener("change", () => {
+          stColFilters[sel.dataset.col] = sel.value;
+          syncSlicerDropdowns(data.rows || []);
+          loadStudentsTable();
+        });
+      });
 
       box.querySelector("#stResetSortFilterBtn")?.addEventListener("click", () => {
         stSortField = "";
@@ -522,7 +588,20 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     } catch (e) { showErr(e); }
   }
 
-  container.querySelector("#stSearchInput").addEventListener("input", (e) => { stQuery = e.target.value; stPage = 1; loadStudentsTable(); });
+  
+  ["#stDelCourse", "#stDelSem", "#stDelQpid", "#stDelType"].forEach((selId) => {
+    container.querySelector(selId)?.addEventListener("change", (e) => {
+      const val = e.target.value || "";
+      if (selId === "#stDelCourse") stColFilters.course = val;
+      if (selId === "#stDelSem") stColFilters.semester = val;
+      if (selId === "#stDelQpid") stColFilters.paperCode = val;
+      if (selId === "#stDelType") stColFilters.type = val;
+      stPage = 1;
+      loadStudentsTable();
+    });
+  });
+
+  container.querySelector("#stSearchInput").addEventListener( (e) => { stQuery = e.target.value; stPage = 1; loadStudentsTable(); });
   container.querySelector("#stPageSizeSelect").addEventListener("change", (e) => { stPageSize = e.target.value; stPage = 1; loadStudentsTable(); });
   container.querySelector("#stPrevBtn").addEventListener("click", () => { if (stPage > 1) { stPage--; loadStudentsTable(); } });
   container.querySelector("#stNextBtn").addEventListener("click", () => { stPage++; loadStudentsTable(); });
