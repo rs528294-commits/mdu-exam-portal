@@ -182,6 +182,7 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
   let rosterRows = [];
   let selectedQpid = "ALL";
   let codeLocksMap = {};
+  let memoCopiesMap = {};
   let savedCodesSet = new Set();
   let activeSavedMemo = null;
 
@@ -201,9 +202,10 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
       .memo-row-abs { background: #fef2f2; }
       .memo-row-umc { background: #fffbeb; }
       .memo-row-stray { background: #eff6ff; }
-      .memo-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 8px; margin: 10px 0; }
+      .memo-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 8px; margin: 10px 0; }
       .memo-code-card { border: 2px solid #0dcaf0; background: #e2f0fb; border-radius: 6px; padding: 8px 10px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
       .memo-code-card.locked { border-color: #dc3545; background: #f8d7da; }
+      .memo-copy-input { width: 52px; padding: 2px 4px; text-align: center; font-weight: bold; }
       .memo-table-wrap { max-height: 390px; overflow: auto; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; }
       .memo-table-wrap th { position: sticky; top: 0; background: #1e293b; color: #fff; z-index: 2; }
       .memo-preview-wrap { margin-top: 14px; }
@@ -261,7 +263,7 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
     <div class="row" style="justify-content:center;margin:14px 0;">
       <button type="button" id="memoPrintBothBtn">Print Official Memos + Proforma</button>
       <button type="button" id="memoPrintProfBtn" class="secondary">Print Proforma Only</button>
-      <button type="button" id="memoExcelProfBtn" class="ghost">Download Proforma Excel (.xlsx)</button>
+      <button type="button" id="memoWordProfBtn" class="ghost">Download Proforma Word (.doc)</button>
     </div>
 
     <div class="memo-preview-wrap" id="memoPreviewArea"></div>
@@ -281,6 +283,20 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
     offNameEl.value = localStorage.getItem(profNameKey) || "";
     offMobEl.value = localStorage.getItem(profMobKey) || "";
   } catch (_) {}
+
+  function getDefaultCopiesForCode(code) {
+    const list = rosterRows.filter((r) => r.code === code);
+    const despatchedCount = list.filter((r) => r.present && !r.umc && !r.stray).length + list.filter((r) => r.stray).length + list.filter((r) => r.umc).length;
+    return despatchedCount === 0 ? 1 : 2;
+  }
+
+  function getMemoCopies(code) {
+    if (memoCopiesMap[code] !== undefined && memoCopiesMap[code] !== null && memoCopiesMap[code] !== "") {
+      const n = parseInt(memoCopiesMap[code], 10);
+      return Number.isFinite(n) && n >= 0 ? n : getDefaultCopiesForCode(code);
+    }
+    return getDefaultCopiesForCode(code);
+  }
 
   function persistMeta() {
     const cleanPlace = (placeEl.value || "").trim() || "Sampla";
@@ -435,11 +451,15 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
       const abs = list.filter((r) => r.absent).length;
       const pres = list.length - abs;
       const locked = isLocked || codeLocksMap[code] === true;
+      const copies = getMemoCopies(code);
       return `
         <div class="memo-code-card ${locked ? "locked" : ""}">
           <div>
             <b>QPID ${esc(code)}</b> ${savedCodesSet.has(code) ? '<span class="badge badge-base">Saved</span>' : ""}
             <div class="small">Tot: ${list.length} | P: ${pres} | A: ${abs}</div>
+            <div class="small" style="margin-top:4px;">
+              Copies: <input type="number" min="0" max="20" class="memo-copy-input" data-code="${esc(code)}" value="${copies}" />
+            </div>
           </div>
           <div class="row">
             <button type="button" class="ghost memo-save-code" data-code="${esc(code)}" ${locked ? "disabled" : ""}>Save</button>
@@ -449,6 +469,13 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
       `;
     }).join("");
 
+    box.querySelectorAll(".memo-copy-input").forEach((inp) => inp.addEventListener("change", () => {
+      const c = inp.dataset.code;
+      const val = Math.max(0, Math.min(20, parseInt(inp.value, 10) || 0));
+      inp.value = val;
+      memoCopiesMap[c] = val;
+      renderPreview();
+    }));
     box.querySelectorAll(".memo-save-code").forEach((b) => b.addEventListener("click", () => saveMemoToRTDB(b.dataset.code)));
     box.querySelectorAll(".memo-lock-code").forEach((b) => b.addEventListener("click", async () => {
       const c = b.dataset.code;
@@ -521,13 +548,13 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
     }));
     wrap.querySelectorAll(".memo-s").forEach((c) => c.addEventListener("change", () => {
       rosterRows[Number(c.dataset.i)].stray = c.checked;
-      renderPreview();
+      renderCodeCards(); renderPreview();
     }));
     wrap.querySelectorAll(".memo-u").forEach((c) => c.addEventListener("change", () => {
       const r = rosterRows[Number(c.dataset.i)];
       r.umc = c.checked;
       if (!r.umc) r.extraSheet = false;
-      renderTable(); renderPreview();
+      renderCodeCards(); renderTable(); renderPreview();
     }));
     wrap.querySelectorAll(".memo-e").forEach((c) => c.addEventListener("change", () => {
       rosterRows[Number(c.dataset.i)].extraSheet = c.checked;
@@ -630,18 +657,22 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
     const dispDate = fmtDate(activeDate);
 
     const codes = selectedQpid === "ALL" ? [...new Set(rosterRows.map((r) => r.code))] : [selectedQpid];
-    const entries = codes.map((code) => {
-      const list = rosterRows.filter((r) => r.code === code);
-      const className = `${list[0]?.course || "BACHELOR OF ARTS"} ${list[0]?.sem ? list[0].sem + " Sem" : ""}`.trim();
-      const normalCount = list.filter((r) => r.present && !r.umc && !r.stray).length;
-      const strayCount = list.filter((r) => r.stray).length;
-      const total = normalCount + strayCount;
-      return {
-        className,
-        qpid: code,
-        answerBooksDisplay: strayCount > 0 ? `${total} (${normalCount}+${strayCount} Stray)` : `${total}`
-      };
-    });
+    // Filter out codes with 0 Answer Books (all absent)
+    const entries = codes
+      .map((code) => {
+        const list = rosterRows.filter((r) => r.code === code);
+        const className = `${list[0]?.course || "BACHELOR OF ARTS"} ${list[0]?.sem ? list[0].sem + " Sem" : ""}`.trim();
+        const normalCount = list.filter((r) => r.present && !r.umc && !r.stray).length;
+        const strayCount = list.filter((r) => r.stray).length;
+        const total = normalCount + strayCount;
+        return {
+          className,
+          qpid: code,
+          total,
+          answerBooksDisplay: strayCount > 0 ? `${total} (${normalCount}+${strayCount} Stray)` : `${total}`
+        };
+      })
+      .filter((entry) => entry.total > 0);
 
     const totalRows = Math.max(10, entries.length);
     const rowsHtml = Array.from({ length: totalRows }, (_, i) => {
@@ -709,9 +740,12 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
       const strays = codeStudents.filter((s) => s.stray);
       const umcs = codeStudents.filter((s) => s.umc);
 
-      htmlOut += buildOfficialMemoPage(sampleClass, sampleSubject, currentCode, normalPresent, absentees, strays, false);
-      if (umcs.length > 0) {
-        htmlOut += buildOfficialMemoPage(sampleClass, sampleSubject, currentCode, umcs, [], [], true);
+      const copies = getMemoCopies(currentCode);
+      for (let cIdx = 0; cIdx < copies; cIdx++) {
+        htmlOut += buildOfficialMemoPage(sampleClass, sampleSubject, currentCode, normalPresent, absentees, strays, false);
+        if (umcs.length > 0) {
+          htmlOut += buildOfficialMemoPage(sampleClass, sampleSubject, currentCode, umcs, [], [], true);
+        }
       }
     });
 
@@ -870,6 +904,39 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
     w.document.close();
   }
 
+  function downloadProformaWord() {
+    if (!rosterRows.length) return setErr("Pehle data load karein.");
+    const dispDate = fmtDate(activeDate);
+    const proformaHtml = buildProformaHtml();
+    const docContent = `<!DOCTYPE html>
+<html xmlns:o="urn:schemas-microsoft-com:office:office"
+      xmlns:w="urn:schemas-microsoft-com:office:word"
+      xmlns="http://www.w3.org/TR/REC-html40">
+<head>
+  <meta charset="utf-8" />
+  <title>University Proforma - ${esc(dispDate)} (${esc(activeShift)})</title>
+  <style>
+    @page { size: A4 portrait; margin: 12mm; }
+    body { font-family: "Times New Roman", Times, serif; color: #000; background: #fff; margin: 0; padding: 0; }
+    .memo-official-page { width: 100%; padding: 10px 15px; box-sizing: border-box; background: #fff; color: #000; }
+    .memo-proforma-tbl { width: 100%; border-collapse: collapse; font-size: 13pt; text-align: center; }
+    .memo-proforma-tbl th, .memo-proforma-tbl td { border: 1.5px solid #000; padding: 6px 6px; }
+  </style>
+</head>
+<body>${proformaHtml}</body>
+</html>`;
+    const blob = new Blob(["\ufeff", docContent], { type: "application/msword" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `University_Proforma_${dispDate}_${activeShift}.doc`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    setOk("Proforma Word file downloaded.");
+  }
+
   container.querySelector("#memoLoadBtn").addEventListener("click", () => {
     activeDate = normDateISO(dateEl.value) || activeDate;
     activeShift = normShift(shiftEl.value || activeShift);
@@ -942,30 +1009,7 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
   [placeEl, offNameEl, offMobEl].forEach((el) => el.addEventListener("change", persistMeta));
   container.querySelector("#memoPrintBothBtn").addEventListener("click", () => openPrint(buildMemosAndProformaHtml(), "Memos & Proforma"));
   container.querySelector("#memoPrintProfBtn").addEventListener("click", () => openPrint(buildProformaHtml(), "University Proforma"));
-  container.querySelector("#memoExcelProfBtn").addEventListener("click", () => {
-    if (typeof window.XLSX === "undefined" || !rosterRows.length) return;
-    const prof = window.mduPortal?.getProfile?.() || {};
-    const college = (prof.collegeName || "GOVT. COLLEGE SAMPLA").toUpperCase();
-    const centre = prof.centreCode || "819";
-    const dispDate = fmtDate(activeDate);
-    const codes = [...new Set(rosterRows.map((r) => r.code))];
-    const aoa = [
-      ["PROFORMA"],
-      [`Name of Examination Centre :- ${college} (Centre ${centre})`, "", "", `Name/Mobile No. of Centre Supdt. / Clerk: ${offNameEl.value || ""}\nMob. No:- ${offMobEl.value || ""}`],
-      ["Sr. No.", "Date of Examination", "Class Name", "Centre No.", "Morning/Evening", "QPID", "No. of Answer Books"],
-      ...codes.map((code, i) => {
-        const list = rosterRows.filter((r) => r.code === code);
-        const cls = `${list[0]?.course || ""} ${list[0]?.sem ? list[0].sem + " Sem" : ""}`.trim();
-        const normal = list.filter((r) => r.present && !r.umc && !r.stray).length;
-        const stray = list.filter((r) => r.stray).length;
-        const total = normal + stray;
-        return [`${i + 1}.`, dispDate, cls, centre, activeShift, code, stray > 0 ? `${total} (${normal}+${stray} Stray)` : `${total}`];
-      })
-    ];
-    const wb = window.XLSX.utils.book_new();
-    window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(aoa), "PROFORMA");
-    window.XLSX.writeFile(wb, `University_Proforma_${dispDate}_${activeShift}.xlsx`);
-  });
+  container.querySelector("#memoWordProfBtn").addEventListener("click", downloadProformaWord);
 
   unsubLocks = subscribeCenterSection("locks", (raw) => {
     if (destroyed) return;
