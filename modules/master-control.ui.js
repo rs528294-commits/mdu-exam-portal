@@ -19,6 +19,8 @@ import {
   deleteRoomsToTrash,
   listTrashItems,
   restoreTrashItem,
+  restoreTrashBatch,
+  cleanupDuplicateStudentsToTrash,
   purgeExpiredTrash,
   normalizeQpid
 } from "../services/master-control.service.js";
@@ -382,6 +384,7 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
         <div class="row" style="flex-wrap:wrap;gap:6px;">
           <button type="button" id="stDelFilteredBtn" class="warn">Delete Filtered</button>
           <button type="button" id="stDelSelectedBtn" class="warn">Delete Selected</button>
+          <button type="button" id="stCleanDupBtn" class="secondary">Clean Duplicates (7d Trash)</button>
           <button type="button" id="stClearAllBtn" class="warn">Clear All Students</button>
         </div>
       </div>
@@ -824,26 +827,77 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     await loadStudentsTable();
   });
 
+  container.querySelector("#stCleanDupBtn")?.addEventListener("click", async () => {
+    if (!confirmBilingualDelete("Duplicate student entries (same Roll No + QPID + Type) will be moved to 7-day Recycle Bin with reason: duplicate_entry.")) return;
+    const moved = await cleanupDuplicateStudentsToTrash();
+    showOk(`${moved} duplicate student records moved to 7-day Recycle Bin (reason: duplicate_entry).`);
+    await loadQpidMetaMap();
+    await loadStudentsTable();
+  });
+
   async function loadTrashTable() {
     const box = container.querySelector("#mcTrashBox");
     if (!box) return;
     try {
       const items = await listTrashItems("");
       if (!items.length) { box.innerHTML = "<small>Recycle Bin is empty (7-day retention).</small>"; return; }
-      box.innerHTML = `<table><thead><tr><th>Section</th><th>Record</th><th>Deleted At</th><th>Auto-Delete (7d)</th><th>Action</th></tr></thead><tbody>${
-        items.map((it) => {
-          const label = it.data?.["Roll No"] || it.data?.Name || it.data?.roomName || it.data?.["Paper Code"] || it.id;
+
+      const batches = new Map();
+      items.forEach((it) => {
+        const bKey = `${it.section}__${it.batchId || "manual"}`;
+        if (!batches.has(bKey)) {
+          batches.set(bKey, {
+            section: it.section,
+            batchId: it.batchId || "manual",
+            reason: it.reason || "manual_delete",
+            deletedAt: it.deletedAt || "",
+            expiresAt: it.expiresAt || "",
+            entries: []
+          });
+        }
+        batches.get(bKey).entries.push(it);
+      });
+
+      box.innerHTML = Array.from(batches.values()).map((b) => {
+        const reasonLbl = b.reason === "duplicate_entry" ? "Duplicate Entry" : "Manual Delete";
+        const rowsHtml = b.entries.map((it) => {
+          const roll = it.data?.["Roll No"] || it.data?.Name || it.data?.roomName || it.data?.["Paper Code"] || it.id;
+          const qpid = it.data?.["Paper Code"] || "";
           return `<tr>
-            <td><b>${esc(it.section)}</b></td><td>${esc(label)}</td>
+            <td><b>${esc(roll)}</b></td>
+            <td>${esc(qpid)}</td>
             <td>${esc(String(it.deletedAt || "").slice(0, 16).replace("T", " "))}</td>
-            <td>${esc(String(it.expiresAt || "").slice(0, 10))}</td>
-            <td><button type="button" class="secondary" data-restore-sec="${esc(it.section)}" data-restore-key="${esc(it.trashKey)}">Restore</button></td>
+            <td><button type="button" class="ghost" data-restore-sec="${esc(it.section)}" data-restore-key="${esc(it.trashKey)}">Restore One</button></td>
           </tr>`;
-        }).join("")
-      }</tbody></table>`;
+        }).join("");
+
+        return `
+          <details class="subbox" style="margin-bottom:8px;">
+            <summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span>
+                <b>${esc(b.section)}</b> • <span class="badge badge-ov">${esc(reasonLbl)}</span> • <b>${b.entries.length}</b> records • Auto-Delete: ${esc(String(b.expiresAt || "").slice(0, 10))}
+              </span>
+              <button type="button" class="secondary tr-restore-batch" data-sec="${esc(b.section)}" data-batch="${esc(b.batchId)}">Restore Entire Batch (${b.entries.length})</button>
+            </summary>
+            <div style="margin-top:8px;">
+              <table><thead><tr><th>Record / Roll</th><th>QPID</th><th>Deleted At</th><th>Action</th></tr></thead><tbody>${rowsHtml}</tbody></table>
+            </div>
+          </details>
+        `;
+      }).join("");
+
+      box.querySelectorAll(".tr-restore-batch").forEach((btn) => btn.addEventListener("click", async (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const cnt = await restoreTrashBatch(btn.dataset.sec, btn.dataset.batch);
+        showOk(`${cnt} records restored from batch.`);
+        await loadTrashTable();
+        await loadQpidMetaMap();
+      }));
+
       box.querySelectorAll("[data-restore-key]").forEach((btn) => btn.addEventListener("click", async () => {
         await restoreTrashItem(btn.dataset.restoreSec, btn.dataset.restoreKey);
-        showOk("Record restored.");
+        showOk("Single record restored.");
         await loadTrashTable();
         await loadQpidMetaMap();
       }));
