@@ -328,8 +328,181 @@ export async function saveFrameCodeLock(dateStr, shiftStr, paperCode, isLocked, 
   });
 }
 
+const TRASH_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+function isTrashExpired(item) {
+  const exp = Date.parse(item?.expiresAt || "");
+  if (Number.isFinite(exp)) return Date.now() >= exp;
+  const del = Date.parse(item?.deletedAt || "");
+  if (Number.isFinite(del)) return Date.now() - del >= TRASH_TTL_MS;
+  return false;
+}
+
+export async function purgeExpiredTrash(section = "") {
+  const code = await getMyCentreCode();
+  const sections = section ? [section] : ["students", "staff", "rooms", "schedule"];
+  let purged = 0;
+  for (const sec of sections) {
+    const snap = await get(ref(rtdb, `centers/${code}/trash/${sec}`)).catch(() => null);
+    if (!snap?.exists()) continue;
+    const val = snap.val() || {};
+    for (const [key, item] of Object.entries(val)) {
+      if (isTrashExpired(item)) {
+        await remove(ref(rtdb, `centers/${code}/trash/${sec}/${key}`)).catch(() => null);
+        purged++;
+      }
+    }
+  }
+  return purged;
+}
+
+export async function moveRecordsToTrash(section, recordsMap = {}, reason = "") {
+  const code = await getMyCentreCode();
+  const user = String(getMyUsername() || "Pawan").trim();
+  const now = new Date();
+  const deletedAt = now.toISOString();
+  const expiresAt = new Date(now.getTime() + TRASH_TTL_MS).toISOString();
+  let moved = 0;
+
+  for (const [recordId, data] of Object.entries(recordsMap || {})) {
+    if (!recordId || !data) continue;
+    const safeId = String(recordId).replace(/[.#$/\[\]]/g, "_");
+    const trashKey = `${safeId}__${Date.now()}_${moved}`;
+    await set(ref(rtdb, `centers/${code}/trash/${section}/${trashKey}`), {
+      id: recordId,
+      section,
+      data,
+      reason,
+      deletedBy: user,
+      deletedAt,
+      expiresAt
+    });
+    await remove(ref(rtdb, `centers/${code}/${section}/${recordId}`)).catch(() => null);
+    moved++;
+  }
+  return moved;
+}
+
+export async function listTrashItems(section = "") {
+  await purgeExpiredTrash(section).catch(() => 0);
+  const code = await getMyCentreCode();
+  const sections = section ? [section] : ["students", "staff", "rooms", "schedule"];
+  const items = [];
+  for (const sec of sections) {
+    const snap = await get(ref(rtdb, `centers/${code}/trash/${sec}`)).catch(() => null);
+    if (!snap?.exists()) continue;
+    const val = snap.val() || {};
+    for (const [trashKey, entry] of Object.entries(val)) {
+      if (!entry || isTrashExpired(entry)) continue;
+      items.push({
+        trashKey,
+        section: sec,
+        id: entry.id || trashKey,
+        data: entry.data || {},
+        deletedAt: entry.deletedAt || "",
+        expiresAt: entry.expiresAt || "",
+        deletedBy: entry.deletedBy || ""
+      });
+    }
+  }
+  items.sort((a, b) => String(b.deletedAt).localeCompare(String(a.deletedAt)));
+  return items;
+}
+
+export async function restoreTrashItem(section, trashKey) {
+  const code = await getMyCentreCode();
+  const snap = await get(ref(rtdb, `centers/${code}/trash/${section}/${trashKey}`)).catch(() => null);
+  if (!snap?.exists()) throw new Error("Trash record not found / रिकॉर्ड नहीं मिला।");
+  const entry = snap.val();
+  const targetId = String(entry.id || trashKey).replace(/[.#$/\[\]]/g, "_");
+  await set(ref(rtdb, `centers/${code}/${section}/${targetId}`), entry.data || {});
+  await remove(ref(rtdb, `centers/${code}/trash/${section}/${trashKey}`));
+  return targetId;
+}
+
+export async function deleteStaffToTrash(ids = []) {
+  const code = await getMyCentreCode();
+  const snap = await get(ref(rtdb, `centers/${code}/staff`)).catch(() => null);
+  const all = snap?.exists() ? snap.val() || {} : {};
+  const map = {};
+  for (const id of ids) {
+    if (all[id]) map[id] = all[id];
+  }
+  return moveRecordsToTrash("staff", map, "manual_delete");
+}
+
+export async function deleteScheduleToTrash(ids = []) {
+  const code = await getMyCentreCode();
+  const [sSnap, eSnap] = await Promise.all([
+    get(ref(rtdb, `centers/${code}/schedule`)).catch(() => null),
+    get(ref(rtdb, `centers/${code}/examSchedule`)).catch(() => null)
+  ]);
+  const sAll = sSnap?.exists() ? sSnap.val() || {} : {};
+  const eAll = eSnap?.exists() ? eSnap.val() || {} : {};
+  const sMap = {}, eMap = {};
+  for (const id of ids) {
+    if (sAll[id]) sMap[id] = sAll[id];
+    if (eAll[id]) eMap[id] = eAll[id];
+  }
+  const c1 = await moveRecordsToTrash("schedule", sMap, "manual_delete");
+  const c2 = await moveRecordsToTrash("examSchedule", eMap, "manual_delete");
+  return c1 + c2;
+}
+
+export async function deleteRoomsToTrash(roomIdsOrNames = []) {
+  const code = await getMyCentreCode();
+  const snap = await get(ref(rtdb, `centers/${code}/rooms`)).catch(() => null);
+  const all = snap?.exists() ? snap.val() || {} : {};
+  const targetSet = new Set((roomIdsOrNames || []).map((x) => String(x || "").trim().toLowerCase()));
+  const map = {};
+  for (const [k, v] of Object.entries(all)) {
+    const rName = String(v?.roomName ?? v?.name ?? k).trim().toLowerCase();
+    if (targetSet.has(k.toLowerCase()) || targetSet.has(rName)) {
+      map[k] = v;
+    }
+  }
+  return moveRecordsToTrash("rooms", map, "manual_delete");
+}
+
+export async function deleteStudentsByFilterToTrash({ keys = [], qpid = "", course = "", sem = "", examType = "", clearAll = false } = {}) {
+  const code = await getMyCentreCode();
+  const snap = await get(ref(rtdb, `centers/${code}/students`)).catch(() => null);
+  const all = snap?.exists() ? snap.val() || {} : {};
+  const keySet = new Set((keys || []).map((x) => String(x).trim()));
+  const qNorm = normalizeQpid(qpid);
+  const cNorm = String(course || "").trim().toLowerCase();
+  const sNorm = String(sem || "").trim().toLowerCase();
+  const tNorm = String(examType || "").trim().toLowerCase();
+
+  const toMove = {};
+  for (const [k, r] of Object.entries(all)) {
+    if (!r || typeof r !== "object") continue;
+    if (clearAll) {
+      toMove[k] = r;
+      continue;
+    }
+    if (keySet.size && keySet.has(k)) {
+      toMove[k] = r;
+      continue;
+    }
+    const rCode = normalizeQpid(r["Paper Code"] ?? r.code ?? r.paperCode ?? "");
+    const rCourse = String(r.Course ?? r.course ?? "").trim().toLowerCase();
+    const rSem = String(r.Semester ?? r.sem ?? "").trim().toLowerCase();
+    const rType = String(r.Type ?? r.type ?? r["Exam Type Name"] ?? "").trim().toLowerCase();
+
+    const hasFilter = Boolean(qNorm || cNorm || sNorm || tNorm);
+    if (!hasFilter) continue;
+    if (qNorm && rCode !== qNorm) continue;
+    if (cNorm && !rCourse.includes(cNorm)) continue;
+    if (sNorm && rSem !== sNorm) continue;
+    if (tNorm && !rType.includes(tNorm)) continue;
+    toMove[k] = r;
+  }
+  return moveRecordsToTrash("students", toMove, "filter_delete");
+}
+
 // --- STUDENTS UPLOAD & PAGINATION ---
-export async function uploadCentreStatementRows(rows, username = "") {
+export async function uploadCentreStatementRows(rows, username = "", forcedExamType = "") {
   const code = await getMyCentreCode();
   const user = String(username || getMyUsername() || "Pawan").trim();
   const snap = await get(ref(rtdb, `centers/${code}/students`)).catch(() => null);
@@ -341,19 +514,31 @@ export async function uploadCentreStatementRows(rows, username = "") {
 
   for (const rawRow of rows || []) {
     if (!rawRow || typeof rawRow !== "object") continue;
-    const rollNo = pickField(rawRow, ["Roll No", "Exam Roll No", "RollNumber", "roll"]);
+    const rollNo = pickField(rawRow, ["roll_no", "Roll No", "Exam Roll No", "RollNumber", "roll"]);
     const studentName = pickField(rawRow, ["Student Name", "Name", "studentName"]);
-    const course = pickField(rawRow, ["Course", "Programme Name", "Course Name", "course"]);
+    const course = pickField(rawRow, ["Course Name", "Course", "Programme Name", "course"]);
     const semester = pickField(rawRow, ["Semester", "Sem", "sem"]);
-    const rawCodes = pickField(rawRow, ["Paper Code", "QPID List", "QPID1", "paperCode", "code"]);
     const subjectName = pickField(rawRow, ["Subject Name", "Subject", "subject"]);
-    const type = pickField(rawRow, ["Type", "Exam Type", "type"]) || "Regular";
+    const rawType = forcedExamType || pickField(rawRow, ["Exam Type Name", "Type", "Exam Type", "type"]) || "Regular";
+    const type = /re[-\s]*appear/i.test(rawType) ? "Reappear" : "Regular";
 
-    const codeTokens = rawCodes ? rawCodes.split(/[\s,/_]+/).map(normalizeQpid).filter(Boolean) : [];
+    const qpidCandidates = [
+      pickField(rawRow, ["QPID1", "Paper Code", "QPID List", "paperCode", "code"]),
+      pickField(rawRow, ["QPID2"]),
+      pickField(rawRow, ["QPID3"])
+    ].filter((v) => v && !/^fa$/i.test(v));
+
+    const codeTokens = [];
+    for (const rc of qpidCandidates) {
+      for (const tok of rc.split(/[\s,/_]+/)) {
+        const clean = normalizeQpid(tok);
+        if (clean && !/^fa$/i.test(clean) && !codeTokens.includes(clean)) codeTokens.push(clean);
+      }
+    }
     if (!rollNo || !codeTokens.length) { skipped++; continue; }
 
     for (const pCode of codeTokens) {
-      const key = `${normUser(user)}_${rollNo}_${pCode}`.replace(/[^a-z0-9_-]/gi, "_");
+      const key = `${normUser(user)}_${rollNo}_${pCode}_${type.toLowerCase()}`.replace(/[^a-z0-9_-]/gi, "_");
       const prev = existing[key];
       if (!prev) {
         const entry = {
@@ -449,11 +634,12 @@ export async function syncMasterWorkbookData(payload, username = "") {
 export async function getStudentsPage({ page = 1, pageSize = "50", query = "" } = {}) {
   const code = await getMyCentreCode();
   const snap = await get(ref(rtdb, `centers/${code}/students`)).catch(() => null);
-  const rawList = snap?.exists() ? Object.values(snap.val() || {}) : [];
+  const rawList = snap?.exists() ? Object.entries(snap.val() || {}).map(([k, v]) => ({ ...(v || {}), _key: k })) : [];
 
   const allRows = rawList
     .filter((r) => r && typeof r === "object")
     .map((r) => ({
+      recordKey: r._key || "",
       course: String(r.Course ?? r.course ?? "").trim(),
       paperCode: normalizeQpid(r["Paper Code"] ?? r.code ?? r.paperCode ?? ""),
       rollNo: String(r["Roll No"] ?? r.roll ?? "").trim(),
