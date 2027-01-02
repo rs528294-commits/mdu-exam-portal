@@ -34,27 +34,6 @@ function confirmBilingualDelete(extraNote = "") {
 }
 
 
-  function syncSlicerDropdowns(allRows = []) {
-    const courses = [...new Set(allRows.map((r) => String(r.course || "").trim()).filter(Boolean))].sort();
-    const sems = [...new Set(allRows.map((r) => String(r.semester || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-    const qpids = [...new Set(allRows.map((r) => normalizeQpid(r.paperCode)).filter(Boolean))].sort();
-    const types = [...new Set(allRows.map((r) => String(r.type || "").trim()).filter(Boolean))].sort();
-    stSlicerOptions = { courses, sems, qpids, types };
-
-    const fillSelect = (selId, placeholder, values, currentVal) => {
-      const sel = container.querySelector(selId);
-      if (!sel) return;
-      sel.innerHTML = `<option value="">${placeholder}</option>` + values.map((v) => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
-      if (currentVal && values.includes(currentVal)) sel.value = currentVal;
-      else sel.value = "";
-    };
-
-    fillSelect("#stDelCourse", "All Courses (Slicer)", courses, stColFilters.course);
-    fillSelect("#stDelSem", "All Sem", sems, stColFilters.semester);
-    fillSelect("#stDelQpid", "All QPID / Code", qpids, stColFilters.paperCode);
-    fillSelect("#stDelType", "All Types", types.length ? types : ["Regular", "Reappear"], stColFilters.type);
-  }
-
 function esc(v) {
   return String(v ?? "")
     .replace(/&/g, "&amp;")
@@ -151,6 +130,28 @@ export function mountMasterControl(container, { username, frame, onFrameChange, 
     type: ""
   };
   let stSlicerOptions = { courses: [], sems: [], qpids: [], types: [] };
+
+  function syncSlicerDropdowns(allRows = []) {
+    const courses = [...new Set(allRows.map((r) => String(r.course || "").trim()).filter(Boolean))].sort();
+    const sems = [...new Set(allRows.map((r) => String(r.semester || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    const qpids = [...new Set(allRows.map((r) => normalizeQpid(r.paperCode)).filter(Boolean))].sort();
+    const types = [...new Set(allRows.map((r) => String(r.type || "").trim()).filter(Boolean))].sort();
+    stSlicerOptions = { courses, sems, qpids, types };
+
+    const fillSelect = (selId, placeholder, values, currentVal) => {
+      const sel = container.querySelector(selId);
+      if (!sel) return;
+      sel.innerHTML = `<option value="">${placeholder}</option>` + values.map((v) => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
+      if (currentVal && values.includes(currentVal)) sel.value = currentVal;
+      else sel.value = "";
+    };
+
+    fillSelect("#stDelCourse", "All Courses (Slicer)", courses, stColFilters.course);
+    fillSelect("#stDelSem", "All Sem", sems, stColFilters.semester);
+    fillSelect("#stDelQpid", "All QPID / Code", qpids, stColFilters.paperCode);
+    fillSelect("#stDelType", "All Types", types.length ? types : ["Regular", "Reappear"], stColFilters.type);
+  }
+
 
   let unsubRooms = null;
   let unsubStaff = null;
