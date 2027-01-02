@@ -183,6 +183,7 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
   let selectedQpid = "ALL";
   let codeLocksMap = {};
   let memoCopiesMap = {};
+  let proformaCopies = 2;
   let savedCodesSet = new Set();
   let activeSavedMemo = null;
 
@@ -263,6 +264,9 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
     <div class="row" style="justify-content:center;margin:14px 0;">
       <button type="button" id="memoPrintBothBtn">Print Official Memos + Proforma</button>
       <button type="button" id="memoPrintProfBtn" class="secondary">Print Proforma Only</button>
+      <label class="small fw-bold" style="display:inline-flex;align-items:center;gap:4px;">Proforma Copies:
+        <input type="number" min="0" max="20" id="memoProfCopiesInput" class="memo-copy-input" value="2" />
+      </label>
       <button type="button" id="memoWordProfBtn" class="ghost">Download Proforma Word (.doc)</button>
     </div>
 
@@ -749,7 +753,10 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
       }
     });
 
-    htmlOut += buildProformaHtml();
+    const pCopies = Math.max(0, Math.min(20, parseInt(proformaCopies, 10) || 0));
+    for (let pIdx = 0; pIdx < pCopies; pIdx++) {
+      htmlOut += buildProformaHtml();
+    }
     return htmlOut;
   }
 
@@ -907,7 +914,10 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
   function downloadProformaWord() {
     if (!rosterRows.length) return setErr("Pehle data load karein.");
     const dispDate = fmtDate(activeDate);
-    const proformaHtml = buildProformaHtml();
+    const pCopies = Math.max(0, Math.min(20, parseInt(proformaCopies, 10) || 0));
+    if (pCopies === 0) return setErr("Proforma Copies 0 set hai.");
+    let proformaHtml = "";
+    for (let pIdx = 0; pIdx < pCopies; pIdx++) proformaHtml += buildProformaHtml();
     const docContent = `<!DOCTYPE html>
 <html xmlns:o="urn:schemas-microsoft-com:office:office"
       xmlns:w="urn:schemas-microsoft-com:office:word"
@@ -1008,7 +1018,20 @@ export function mountMemoBoard(container, { username, frame, onCounts }) {
   container.querySelector("#memoCodeFilter").addEventListener("change", (e) => { selectedQpid = e.target.value; renderTable(); renderPreview(); });
   [placeEl, offNameEl, offMobEl].forEach((el) => el.addEventListener("change", persistMeta));
   container.querySelector("#memoPrintBothBtn").addEventListener("click", () => openPrint(buildMemosAndProformaHtml(), "Memos & Proforma"));
-  container.querySelector("#memoPrintProfBtn").addEventListener("click", () => openPrint(buildProformaHtml(), "University Proforma"));
+  const profCopiesEl = container.querySelector("#memoProfCopiesInput");
+  profCopiesEl.addEventListener("change", () => {
+    const val = Math.max(0, Math.min(20, parseInt(profCopiesEl.value, 10) || 0));
+    profCopiesEl.value = val;
+    proformaCopies = val;
+    renderPreview();
+  });
+  container.querySelector("#memoPrintProfBtn").addEventListener("click", () => {
+    const pCopies = Math.max(0, Math.min(20, parseInt(proformaCopies, 10) || 0));
+    if (pCopies === 0) return setErr("Proforma Copies 0 set hai.");
+    let htmlOut = "";
+    for (let pIdx = 0; pIdx < pCopies; pIdx++) htmlOut += buildProformaHtml();
+    openPrint(htmlOut, "University Proforma");
+  });
   container.querySelector("#memoWordProfBtn").addEventListener("click", downloadProformaWord);
 
   unsubLocks = subscribeCenterSection("locks", (raw) => {
